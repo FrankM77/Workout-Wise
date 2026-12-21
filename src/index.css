@@ -123,3 +123,20 @@ input[type='range'].ww-slider::-moz-range-thumb {
   background: #333344;
   border-radius: 9999px;
 }
+
+/* Smooth muscle readiness & selection transitions respecting reduced motion */
+@media (prefers-reduced-motion: no-preference) {
+  .ww-muscle-group {
+    transition: opacity 220ms ease-out, filter 220ms ease-out;
+  }
+  .ww-muscle-path {
+    transition: fill 220ms ease-out, stroke-opacity 220ms ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ww-muscle-group,
+  .ww-muscle-path {
+    transition: none;
+  }
+}

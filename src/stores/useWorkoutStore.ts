@@ -63,7 +63,7 @@ interface WorkoutStoreState {
   ) => { allSetsCompleted: boolean };
   toggleSetCompleteQuick: (instanceId: string) => void;
   submitExerciseEffort: (instanceId: string, effortRating: number) => void;
-  completeWorkout: () => CompletedWorkout | null;
+  completeWorkout: (expectedWorkoutId?: string) => CompletedWorkout | null;
 
   // Utilities (Rest Timer, Plate Calc, Toast)
   openRestTimer: (seconds?: number, exerciseName?: string, autoStart?: boolean) => void;
@@ -413,15 +413,25 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
         });
       },
 
-      completeWorkout: () => {
-        const { activeWorkout, history, plan, progressions } = get();
+      completeWorkout: (expectedWorkoutId) => {
+        const { activeWorkout, history, plan, progressions, variationSeed } = get();
+
+        // Guard against duplicate completion of the same workout (stale reference or double-tap)
+        const targetId = expectedWorkoutId ?? activeWorkout.id;
+        if (expectedWorkoutId && activeWorkout.id !== expectedWorkoutId) {
+          return null;
+        }
+        if (history.some((w) => w.sourceWorkoutId === targetId)) {
+          return null;
+        }
+
         const completedExercises: CompletedWorkoutExercise[] = [];
         let totalVolumeLb = 0;
         const efforts: number[] = [];
 
         for (const ex of activeWorkout.exercises) {
           const doneSets = ex.sets.filter((s) => s.completed);
-          if (doneSets.length === 0) continue;
+          if (doneSets.length === 0) continue; // Exclude skipped/uncompleted exercises
 
           const totalReps = doneSets.reduce((sum, s) => sum + s.actualReps, 0);
           const topWeightLb = doneSets.reduce((max, s) => Math.max(max, s.actualWeightLb), 0);
@@ -462,7 +472,8 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
         const durationMinutes = elapsedMinutes < 18 ? activeWorkout.estimatedMinutes : elapsedMinutes;
 
         const completed: CompletedWorkout = {
-          id: `completed-${now.getTime()}`,
+          id: `completed-${now.getTime()}-${variationSeed}`,
+          sourceWorkoutId: activeWorkout.id,
           title: activeWorkout.title,
           completedAt: now.toISOString(),
           dateISO: getLocalDateISO(now),
@@ -478,20 +489,21 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
         };
 
         const nextHistory = [completed, ...history];
+        const nextSeed = variationSeed + 1;
         const nextRecovery = computeRecoverySummary(nextHistory, plan.workoutFormat, now);
         const nextWorkout = generateAdaptiveWorkout({
           plan,
           recovery: nextRecovery,
           progressions,
-          variationSeed: get().variationSeed + 1,
+          variationSeed: nextSeed,
           now,
         });
 
         set({
           history: nextHistory,
           activeWorkout: nextWorkout,
-          variationSeed: get().variationSeed + 1,
-          toastMessage: `${completed.title} logged! Recovery & next workout updated.`,
+          variationSeed: nextSeed,
+          toastMessage: `${completed.title} completed — muscle recovery updated.`,
         });
 
         return completed;

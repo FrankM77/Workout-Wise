@@ -1,3 +1,13 @@
+import type { KeyboardEvent } from 'react';
+import {
+  BACK_SILHOUETTE_OUTLINE,
+  BACK_VIEWBOX,
+  BODY_BACK_PARTS,
+  BODY_FRONT_PARTS,
+  FRONT_SILHOUETTE_OUTLINE,
+  FRONT_VIEWBOX,
+  type AnatomicalPart,
+} from '@/data/bodyMapPaths';
 import { getReadinessColor } from '@/engine/recoveryEngine';
 import type { MuscleGroupId, MuscleReadinessItem } from '@/models/types';
 
@@ -7,175 +17,267 @@ interface BodyMapProps {
   onSelectMuscle: (id: MuscleGroupId) => void;
 }
 
-export function BodyMap({ muscles, selectedMuscle, onSelectMuscle }: BodyMapProps) {
-  const fillFor = (id: MuscleGroupId) => getReadinessColor(muscles[id]?.readinessPct ?? 85);
+const FRONT_SLUG_TO_MUSCLE: Partial<Record<string, MuscleGroupId>> = {
+  chest: 'chest',
+  deltoids: 'front_delts',
+  trapezius: 'upper_back',
+  biceps: 'biceps',
+  triceps: 'triceps',
+  forearm: 'forearms',
+  abs: 'core',
+  obliques: 'core',
+  quadriceps: 'quads',
+  adductors: 'quads',
+  calves: 'calves',
+  tibialis: 'calves',
+};
 
-  const muscleProps = (id: MuscleGroupId) => {
-    const isSelected = selectedMuscle === id;
-    const item = muscles[id];
-    return {
-      fill: fillFor(id),
-      fillOpacity: isSelected ? 1 : 0.88,
-      stroke: isSelected ? '#ffffff' : '#1b1b26',
-      strokeWidth: isSelected ? 2 : 1.1,
-      role: 'button' as const,
-      tabIndex: 0,
-      'aria-label': `${item.label}: ${item.readinessPct}% ready (${item.statusLabel})`,
-      className: 'cursor-pointer transition-opacity hover:opacity-100 focus:outline-none',
-      onClick: () => onSelectMuscle(id),
-      onKeyDown: (e: React.KeyboardEvent<SVGElement>) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onSelectMuscle(id);
-        }
-      },
-    };
-  };
+const BACK_SLUG_TO_MUSCLE: Partial<Record<string, MuscleGroupId>> = {
+  trapezius: 'upper_back',
+  'upper-back': 'lats',
+  deltoids: 'rear_delts',
+  triceps: 'triceps',
+  forearm: 'forearms',
+  'lower-back': 'lower_back',
+  gluteal: 'glutes',
+  hamstring: 'hamstrings',
+  adductors: 'hamstrings',
+  calves: 'calves',
+};
+
+const ALL_MUSCLE_IDS: MuscleGroupId[] = [
+  'chest',
+  'front_delts',
+  'rear_delts',
+  'upper_back',
+  'lats',
+  'biceps',
+  'triceps',
+  'forearms',
+  'core',
+  'lower_back',
+  'glutes',
+  'quads',
+  'hamstrings',
+  'calves',
+];
+
+function shadeHex(hex: string, amount: number): string {
+  const clean = hex.replace('#', '');
+  const num = parseInt(clean, 16);
+  const r = Math.min(255, Math.max(0, ((num >> 16) & 255) + Math.round(255 * amount)));
+  const g = Math.min(255, Math.max(0, ((num >> 8) & 255) + Math.round(255 * amount)));
+  const b = Math.min(255, Math.max(0, (num & 255) + Math.round(255 * amount)));
+  return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
+}
+
+interface SingleFigureProps {
+  side: 'front' | 'back';
+  viewBox: string;
+  outlinePath: string;
+  parts: AnatomicalPart[];
+  slugMap: Partial<Record<string, MuscleGroupId>>;
+  muscles: Record<MuscleGroupId, MuscleReadinessItem>;
+  selectedMuscle: MuscleGroupId | null;
+  onSelectMuscle: (id: MuscleGroupId) => void;
+}
+
+function AnatomicalFigure({
+  side,
+  viewBox,
+  outlinePath,
+  parts,
+  slugMap,
+  muscles,
+  selectedMuscle,
+  onSelectMuscle,
+}: SingleFigureProps) {
+  const prefix = `ww-${side}`;
 
   return (
-    <div className="grid grid-cols-2 gap-3 sm:gap-6 items-center justify-items-center py-2">
-      {/* FRONT FIGURE */}
-      <figure className="flex flex-col items-center w-full max-w-[168px]">
-        <svg viewBox="0 0 180 370" className="w-full h-auto drop-shadow-[0_10px_20px_rgba(0,0,0,0.4)]">
-          {/* Silhouette Base (Head, Neck, Hands, Feet) */}
-          <g fill="#5b5c70" stroke="#1e1e2b" strokeWidth="1.2">
-            {/* Head */}
-            <ellipse cx="90" cy="27" rx="14" ry="17" />
-            {/* Neck */}
-            <path d="M82 42 L98 42 L101 56 L79 56 Z" />
-            {/* Hands */}
-            <ellipse cx="26" cy="196" rx="5.5" ry="10" />
-            <ellipse cx="154" cy="196" rx="5.5" ry="10" />
-            {/* Pelvis / Knees / Feet base */}
-            <path d="M68 176 L112 176 L108 196 L94 202 L86 202 L72 196 Z" />
-            <ellipse cx="73" cy="272" rx="8" ry="8" />
-            <ellipse cx="107" cy="272" rx="8" ry="8" />
-            <path d="M64 344 L78 344 L80 356 L60 356 Z" />
-            <path d="M102 344 L116 344 L120 356 L100 356 Z" />
-          </g>
+    <figure className="flex flex-col items-center w-full max-w-[196px]">
+      <svg
+        viewBox={viewBox}
+        className="w-full h-auto"
+        role="img"
+        aria-label={`${side === 'front' ? 'Front' : 'Back'} anatomical muscle readiness map`}
+      >
+        <defs>
+          {/* Lighter muted slate underlay keeps internal crevices low-contrast rather than dark */}
+          <linearGradient id={`${prefix}-underlay`} x1="20%" y1="0%" x2="80%" y2="100%">
+            <stop offset="0%" stopColor="#4c5067" />
+            <stop offset="100%" stopColor="#42465b" />
+          </linearGradient>
 
-          {/* Front Shoulders (Delts) */}
-          <g {...muscleProps('front_delts')}>
-            <path d="M53 60 C44 63 40 76 42 88 L56 84 L60 63 Z" />
-            <path d="M127 60 C136 63 140 76 138 88 L124 84 L120 63 Z" />
-          </g>
+          {/* Calm matte slate shading for neutral structural regions (head, neck, knees, hands, feet) */}
+          <linearGradient id={`${prefix}-neutral`} x1="20%" y1="0%" x2="80%" y2="100%">
+            <stop offset="0%" stopColor="#61657a" />
+            <stop offset="55%" stopColor="#565a6e" />
+            <stop offset="100%" stopColor="#4c5064" />
+          </linearGradient>
 
-          {/* Chest (Pectorals) */}
-          <g {...muscleProps('chest')}>
-            <path d="M60 62 L88 64 L88 96 C75 98 63 94 58 84 Z" />
-            <path d="M120 62 L92 64 L92 96 C105 98 117 94 122 84 Z" />
-          </g>
+          {/* Soft, matte per-muscle contour shading (toned-down contrast, no glossy highlight) */}
+          {ALL_MUSCLE_IDS.map((id) => {
+            const base = getReadinessColor(muscles[id]?.readinessPct ?? 85);
+            return (
+              <linearGradient
+                key={`${prefix}-${id}`}
+                id={`${prefix}-muscle-${id}`}
+                x1="15%"
+                y1="0%"
+                x2="85%"
+                y2="100%"
+              >
+                <stop offset="0%" stopColor={shadeHex(base, 0.05)} />
+                <stop offset="55%" stopColor={base} />
+                <stop offset="100%" stopColor={shadeHex(base, -0.06)} />
+              </linearGradient>
+            );
+          })}
 
-          {/* Biceps */}
-          <g {...muscleProps('biceps')}>
-            <path d="M42 90 L55 88 L50 134 L38 130 Z" />
-            <path d="M138 90 L125 88 L130 134 L142 130 Z" />
-          </g>
+          {/* Gently lifted matte fill for the currently selected muscle group */}
+          {ALL_MUSCLE_IDS.map((id) => {
+            const base = getReadinessColor(muscles[id]?.readinessPct ?? 85);
+            return (
+              <linearGradient
+                key={`${prefix}-sel-${id}`}
+                id={`${prefix}-muscle-sel-${id}`}
+                x1="15%"
+                y1="0%"
+                x2="85%"
+                y2="100%"
+              >
+                <stop offset="0%" stopColor={shadeHex(base, 0.13)} />
+                <stop offset="55%" stopColor={shadeHex(base, 0.06)} />
+                <stop offset="100%" stopColor={shadeHex(base, -0.01)} />
+              </linearGradient>
+            );
+          })}
+        </defs>
 
-          {/* Forearms */}
-          <g {...muscleProps('forearms')}>
-            <path d="M38 133 L49 136 L34 184 L25 181 Z" />
-            <path d="M142 133 L131 136 L146 184 L155 181 Z" />
-          </g>
+        {/* Soft muted-slate silhouette backing so internal crevices read as muted slate, not pitch black */}
+        {outlinePath && (
+          <path
+            d={`${outlinePath} Z`}
+            fill={`url(#${prefix}-underlay)`}
+            stroke="none"
+            pointerEvents="none"
+          />
+        )}
 
-          {/* Core / Abs */}
-          <g {...muscleProps('core')}>
-            {/* Rectus abdominis blocks + obliques */}
-            <path d="M65 98 L88 99 L88 173 L70 172 C66 150 64 122 65 98 Z" />
-            <path d="M115 98 L92 99 L92 173 L110 172 C114 150 116 122 115 98 Z" />
-            <line x1="72" y1="118" x2="108" y2="118" stroke="#1b1b26" strokeWidth="1" strokeOpacity="0.65" />
-            <line x1="73" y1="138" x2="107" y2="138" stroke="#1b1b26" strokeWidth="1" strokeOpacity="0.65" />
-            <line x1="74" y1="156" x2="106" y2="156" stroke="#1b1b26" strokeWidth="1" strokeOpacity="0.65" />
-          </g>
+        {/* Crisp individual anatomical muscle shapes with restrained muted-slate dividing linework */}
+        {parts.map((part) => {
+          const muscleId = slugMap[part.slug];
 
-          {/* Quads */}
-          <g {...muscleProps('quads')}>
-            <path d="M66 185 L87 196 L83 266 L64 264 C59 236 60 208 66 185 Z" />
-            <path d="M114 185 L93 196 L97 266 L116 264 C121 236 120 208 114 185 Z" />
-          </g>
+          // Neutral structural anatomy (head, hair, neck, knees, hands, ankles, feet)
+          if (!muscleId) {
+            return (
+              <g key={part.slug} pointerEvents="none">
+                {part.paths.map((d, idx) => (
+                  <path
+                    key={`${part.slug}-${idx}`}
+                    d={d}
+                    fill={`url(#${prefix}-neutral)`}
+                    stroke="#585c74"
+                    strokeOpacity="0.32"
+                    strokeWidth="0.85"
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                ))}
+              </g>
+            );
+          }
 
-          {/* Lower legs / Anterior calves */}
-          <g {...muscleProps('calves')}>
-            <path d="M64 281 L81 281 L78 342 L66 342 C62 320 62 298 64 281 Z" />
-            <path d="M99 281 L116 281 C118 298 118 320 114 342 L102 342 Z" />
-          </g>
-        </svg>
-        <figcaption className="mt-1.5 text-xs font-medium tracking-wide uppercase text-lavender">
-          Front
-        </figcaption>
-      </figure>
+          const item = muscles[muscleId];
+          const baseColor = getReadinessColor(item?.readinessPct ?? 85);
+          const isSelected = selectedMuscle === muscleId;
+          const isOtherSelected = selectedMuscle !== null && !isSelected;
 
-      {/* BACK FIGURE */}
-      <figure className="flex flex-col items-center w-full max-w-[168px]">
-        <svg viewBox="0 0 180 370" className="w-full h-auto drop-shadow-[0_10px_20px_rgba(0,0,0,0.4)]">
-          {/* Silhouette Base */}
-          <g fill="#5b5c70" stroke="#1e1e2b" strokeWidth="1.2">
-            <ellipse cx="90" cy="27" rx="14" ry="17" />
-            <path d="M82 42 L98 42 L102 54 L78 54 Z" />
-            <ellipse cx="26" cy="196" rx="5.5" ry="10" />
-            <ellipse cx="154" cy="196" rx="5.5" ry="10" />
-            <ellipse cx="73" cy="272" rx="8" ry="7" />
-            <ellipse cx="107" cy="272" rx="8" ry="7" />
-            <path d="M64 344 L78 344 L80 356 L62 356 Z" />
-            <path d="M102 344 L116 344 L118 356 L100 356 Z" />
-          </g>
+          return (
+            <g
+              key={part.slug}
+              role="button"
+              tabIndex={0}
+              aria-label={`${item.label}: ${item.readinessPct}% recovered (${item.statusLabel})`}
+              aria-pressed={isSelected}
+              onClick={() => onSelectMuscle(muscleId)}
+              onKeyDown={(e: KeyboardEvent<SVGGElement>) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onSelectMuscle(muscleId);
+                }
+              }}
+              className="ww-muscle-group cursor-pointer hover:opacity-100 focus:outline-none"
+              style={{ opacity: isOtherSelected ? 0.86 : 1 }}
+            >
+              {part.paths.map((d, idx) => (
+                <path
+                  key={`${part.slug}-${idx}`}
+                  d={d}
+                  className="ww-muscle-path"
+                  fill={
+                    isSelected
+                      ? `url(#${prefix}-muscle-sel-${muscleId})`
+                      : `url(#${prefix}-muscle-${muscleId})`
+                  }
+                  stroke={isSelected ? shadeHex(baseColor, 0.2) : '#5e627c'}
+                  strokeOpacity={isSelected ? 0.5 : 0.28}
+                  strokeWidth={isSelected ? '1.3' : '0.85'}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+              ))}
+            </g>
+          );
+        })}
 
-          {/* Upper Back / Traps */}
-          <g {...muscleProps('upper_back')}>
-            <path d="M77 52 L103 52 L120 68 L90 118 L60 68 Z" />
-          </g>
+        {/* Crisp, understated outer body silhouette contour */}
+        {outlinePath && (
+          <path
+            d={outlinePath}
+            fill="none"
+            stroke="#5a5e78"
+            strokeOpacity="0.65"
+            strokeWidth="1.2"
+            vectorEffect="non-scaling-stroke"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            pointerEvents="none"
+          />
+        )}
+      </svg>
 
-          {/* Rear Shoulders */}
-          <g {...muscleProps('rear_delts')}>
-            <path d="M55 62 C44 65 40 77 42 90 L57 87 L62 67 Z" />
-            <path d="M125 62 C136 65 140 77 138 90 L123 87 L118 67 Z" />
-          </g>
+      <figcaption className="mt-1.5 text-xs font-medium tracking-wide uppercase text-lavender">
+        {side === 'front' ? 'Front' : 'Back'}
+      </figcaption>
+    </figure>
+  );
+}
 
-          {/* Lats */}
-          <g {...muscleProps('lats')}>
-            <path d="M60 74 L87 118 L85 144 L67 138 C60 118 57 96 60 74 Z" />
-            <path d="M120 74 L93 118 L95 144 L113 138 C120 118 123 96 120 74 Z" />
-          </g>
-
-          {/* Triceps */}
-          <g {...muscleProps('triceps')}>
-            <path d="M42 92 L56 90 L50 135 L38 131 Z" />
-            <path d="M138 92 L124 90 L130 135 L142 131 Z" />
-          </g>
-
-          {/* Forearms (Back) */}
-          <g {...muscleProps('forearms')}>
-            <path d="M38 134 L49 137 L34 184 L25 181 Z" />
-            <path d="M142 134 L131 137 L146 184 L155 181 Z" />
-          </g>
-
-          {/* Lower Back */}
-          <g {...muscleProps('lower_back')}>
-            <path d="M70 140 L89 144 L110 140 L108 168 L72 168 Z" />
-          </g>
-
-          {/* Glutes */}
-          <g {...muscleProps('glutes')}>
-            <path d="M66 170 L89 170 L89 208 C75 210 64 202 62 188 Z" />
-            <path d="M114 170 L91 170 L91 208 C105 210 116 202 118 188 Z" />
-          </g>
-
-          {/* Hamstrings */}
-          <g {...muscleProps('hamstrings')}>
-            <path d="M64 205 L88 210 L83 266 L64 265 C60 244 61 222 64 205 Z" />
-            <path d="M116 205 L92 210 L97 266 L116 265 C120 244 119 222 116 205 Z" />
-          </g>
-
-          {/* Calves (Posterior) */}
-          <g {...muscleProps('calves')}>
-            <path d="M64 280 L82 280 C84 302 82 324 77 342 L67 342 C61 322 60 300 64 280 Z" />
-            <path d="M98 280 L116 280 C120 300 119 322 113 342 L103 342 C98 324 96 302 98 280 Z" />
-          </g>
-        </svg>
-        <figcaption className="mt-1.5 text-xs font-medium tracking-wide uppercase text-lavender">
-          Back
-        </figcaption>
-      </figure>
+export function BodyMap({ muscles, selectedMuscle, onSelectMuscle }: BodyMapProps) {
+  return (
+    <div className="grid grid-cols-2 gap-3 sm:gap-6 items-center justify-items-center py-1">
+      <AnatomicalFigure
+        side="front"
+        viewBox={FRONT_VIEWBOX}
+        outlinePath={FRONT_SILHOUETTE_OUTLINE}
+        parts={BODY_FRONT_PARTS}
+        slugMap={FRONT_SLUG_TO_MUSCLE}
+        muscles={muscles}
+        selectedMuscle={selectedMuscle}
+        onSelectMuscle={onSelectMuscle}
+      />
+      <AnatomicalFigure
+        side="back"
+        viewBox={BACK_VIEWBOX}
+        outlinePath={BACK_SILHOUETTE_OUTLINE}
+        parts={BODY_BACK_PARTS}
+        slugMap={BACK_SLUG_TO_MUSCLE}
+        muscles={muscles}
+        selectedMuscle={selectedMuscle}
+        onSelectMuscle={onSelectMuscle}
+      />
     </div>
   );
 }

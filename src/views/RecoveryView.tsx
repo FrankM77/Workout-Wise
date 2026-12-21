@@ -38,7 +38,7 @@ export function RecoveryView() {
           Muscle Readiness
         </h1>
         <p className="mt-1 text-[14px] text-lavender leading-relaxed">
-          How recovered each muscle group is based on your recent training.
+          Estimated recovery for each muscle group based on your completed workouts.
         </p>
       </div>
 
@@ -80,7 +80,7 @@ export function RecoveryView() {
             {inspected && (
               <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-surface-subtle border border-white/[0.06] px-4 py-3">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-[15px] font-semibold text-white">
                       {inspected.label}
                     </span>
@@ -88,13 +88,14 @@ export function RecoveryView() {
                       pct={inspected.readinessPct}
                       label={inspected.statusLabel}
                       tier={inspected.tier}
+                      unitLabel="recovered"
                       compact
                     />
                   </div>
                   <p className="mt-1 text-xs text-lavender">
                     Last trained: {inspected.lastTrainedLabel}
                     {inspected.hoursUntilFull > 0
-                      ? ` · Est. ~${inspected.hoursUntilFull}h to full readiness`
+                      ? ` · Est. ~${inspected.hoursUntilFull}h to full recovery`
                       : ' · Primed for heavy work'}
                   </p>
                 </div>

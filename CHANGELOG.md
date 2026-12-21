@@ -2,6 +2,18 @@
 
 All notable changes to **Workout Wise** are documented in this file.
 
+## [1.1.0] - 2026-12-21
+
+### Changed
+- **Anatomical Recovery Body Map**: Replaced hand-drawn silhouettes with the MIT-licensed open-source front/back anatomical SVG dataset (`react-native-body-highlighter`), styled with restrained muted-slate internal linework, soft matte shading, crisp outer contours, and reduced-motion–aware transitions.
+- **Completion-Based Recovery Flow**: Recalculates estimated muscle readiness once upon explicit workout completion using only actual completed sets, recorded reps/weights, and effort ratings—keeping Recovery stable during in-progress workouts and excluding skipped exercises and uncompleted sets.
+- **Duplicate-Completion Protection**: Added `sourceWorkoutId` deduplication and synchronous Finish button submission guards so finishing the same workout twice cannot double-count training load.
+- **Post-Workout UX & Readiness Clarity**: Completing a workout now routes directly to Recovery to show refreshed muscle readiness, and readiness badges explicitly label percentages (e.g., `Needs recovery · 27% recovered`).
+- **Effort Fatigue Calibration**: Refined the 0–10 effort fatigue curve for realistic local fatigue near failure (`RPE 9–10`).
+
+### Tests
+- Added 4 completion-based recovery flow unit/integration tests covering in-progress stability, completion-only recalculation, skipped/uncompleted set exclusion, and duplicate-completion protection (17/17 passing).
+
 ## [1.0.0] - 2026-12-21
 
 ### Added

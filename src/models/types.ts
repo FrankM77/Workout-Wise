@@ -169,6 +169,7 @@ export interface CompletedWorkoutExercise {
 
 export interface CompletedWorkout {
   id: string;
+  sourceWorkoutId?: string;
   title: SessionFocus;
   completedAt: string; // ISO timestamp
   dateISO: string; // YYYY-MM-DD local

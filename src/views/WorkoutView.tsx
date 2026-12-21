@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
@@ -60,6 +60,7 @@ export function WorkoutView() {
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null);
   const [locationSheetOpen, setLocationSheetOpen] = useState(false);
   const [rulesSheetOpen, setRulesSheetOpen] = useState(false);
+  const isCompletingRef = useRef(false);
 
   const selectedExercise = useMemo(
     () => activeWorkout.exercises.find((e) => e.instanceId === selectedInstanceId) ?? null,
@@ -94,11 +95,24 @@ export function WorkoutView() {
   const locationInfo = LOCATION_META[activeWorkout.locationId];
   const greeting = getTimeOfDayGreeting();
 
+  const finishCurrentWorkout = () => {
+    if (isCompletingRef.current) return;
+    isCompletingRef.current = true;
+    try {
+      const saved = completeWorkout(activeWorkout.id);
+      if (saved) {
+        navigate('/recovery');
+      }
+    } finally {
+      isCompletingRef.current = false;
+    }
+  };
+
   const handlePrimaryCta = () => {
     triggerHaptic('medium');
     if (allComplete) {
-      const saved = completeWorkout();
-      if (saved) navigate('/history');
+      triggerHaptic('success');
+      finishCurrentWorkout();
       return;
     }
 
@@ -116,8 +130,7 @@ export function WorkoutView() {
 
   const handleFinishEarly = () => {
     triggerHaptic('success');
-    const saved = completeWorkout();
-    if (saved) navigate('/history');
+    finishCurrentWorkout();
   };
 
   return (

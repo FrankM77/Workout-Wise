@@ -58,9 +58,29 @@ function formatHoursAgo(hoursAgo: number | null): string {
 }
 
 /**
- * Computes per-muscle readiness (0-100%) based on completed workout history,
- * time elapsed since each session, working sets, primary/secondary involvement,
- * and reported RPE/effort (0-10).
+ * Nonlinear physiological effort multiplier (0-10 RPE scale).
+ * True near-failure and max-effort sets (RPE 9-10) generate substantially higher
+ * acute local fatigue than easy or moderate sets.
+ */
+const EFFORT_FATIGUE_MULTIPLIER = [
+  0.45, 0.5, 0.56, 0.62, 0.7, 0.8, 0.92, 1.05, 1.22, 1.45, 1.72,
+] as const;
+
+function getEffortMultiplier(effortRating: number | null): number {
+  if (effortRating === null) return 1.0;
+  const idx = Math.max(0, Math.min(10, Math.round(effortRating)));
+  return EFFORT_FATIGUE_MULTIPLIER[idx];
+}
+
+function getEffectiveSets(setsCompleted: number): number {
+  const clamped = Math.max(0, Math.min(setsCompleted, 8));
+  return clamped <= 4 ? clamped : 4 + (clamped - 4) * 0.65;
+}
+
+/**
+ * Computes estimated per-muscle readiness (0-100%) strictly from completed workouts
+ * in history, weighted by recency, completed sets, primary/secondary involvement,
+ * and reported effort (0-10) where available.
  */
 export function computeRecoverySummary(
   history: CompletedWorkout[],
@@ -75,37 +95,44 @@ export function computeRecoverySummary(
     ALL_MUSCLES.map((m) => [m, null]),
   ) as Record<MuscleGroupId, number | null>;
 
+  const applyExerciseFatigue = (
+    exerciseId: string,
+    setsCompleted: number,
+    effortRating: number | null,
+    hoursAgo: number,
+  ) => {
+    const def = EXERCISE_MAP[exerciseId];
+    if (!def || setsCompleted <= 0) return;
+
+    const timeDecay = Math.exp(-hoursAgo / 36);
+    const setLoad = getEffectiveSets(setsCompleted) * 12.0 * getEffortMultiplier(effortRating);
+
+    for (const muscle of def.primaryMuscles) {
+      fatigueByMuscle[muscle] += setLoad * timeDecay;
+      if (lastTrainedHours[muscle] === null || hoursAgo < lastTrainedHours[muscle]!) {
+        lastTrainedHours[muscle] = hoursAgo;
+      }
+    }
+
+    for (const muscle of def.secondaryMuscles) {
+      fatigueByMuscle[muscle] += setLoad * 0.42 * timeDecay;
+      if (lastTrainedHours[muscle] === null || hoursAgo < lastTrainedHours[muscle]!) {
+        lastTrainedHours[muscle] = hoursAgo;
+      }
+    }
+  };
+
   const nowMs = now.getTime();
 
+  // Only completed sessions contribute to estimated recovery
   for (const session of history) {
     const completedMs = new Date(session.completedAt).getTime();
-    const hoursAgo = Math.max(0.5, (nowMs - completedMs) / (1000 * 60 * 60));
+    const hoursAgo = Math.max(0.05, (nowMs - completedMs) / (1000 * 60 * 60));
     if (hoursAgo > 120) continue; // Fully recovered after 5 days
 
-    // Exponential decay over ~48-72h window
-    const timeDecay = Math.exp(-hoursAgo / 38);
-
     for (const ex of session.exercises) {
-      const def = EXERCISE_MAP[ex.exerciseId];
-      if (!def) continue;
-
-      const effortMultiplier =
-        ex.effortRating !== null ? 0.65 + (ex.effortRating / 10) * 0.65 : 1.0;
-      const setLoad = Math.min(ex.setsCompleted, 6) * 8.5 * effortMultiplier;
-
-      for (const muscle of def.primaryMuscles) {
-        fatigueByMuscle[muscle] += setLoad * timeDecay;
-        if (lastTrainedHours[muscle] === null || hoursAgo < lastTrainedHours[muscle]!) {
-          lastTrainedHours[muscle] = hoursAgo;
-        }
-      }
-
-      for (const muscle of def.secondaryMuscles) {
-        fatigueByMuscle[muscle] += setLoad * 0.45 * timeDecay;
-        if (lastTrainedHours[muscle] === null || hoursAgo < lastTrainedHours[muscle]!) {
-          lastTrainedHours[muscle] = hoursAgo;
-        }
-      }
+      if (ex.setsCompleted <= 0) continue;
+      applyExerciseFatigue(ex.exerciseId, ex.setsCompleted, ex.effortRating, hoursAgo);
     }
   }
 
