@@ -10,6 +10,9 @@ import { triggerHaptic } from '@/utils/haptics';
 
 export function HistoryView() {
   const history = useWorkoutStore((s) => s.history);
+  const hasMoreHistory = useWorkoutStore((s) => s.hasMoreHistory);
+  const isLoadingMoreHistory = useWorkoutStore((s) => s.isLoadingMoreHistory);
+  const loadMoreHistory = useWorkoutStore((s) => s.loadMoreHistory);
   const weekly = useWeeklyProgress();
   const [selectedWorkout, setSelectedWorkout] = useState<CompletedWorkout | null>(null);
 
@@ -128,6 +131,17 @@ export function HistoryView() {
                 <ChevronRight className="h-4.5 w-4.5 shrink-0 text-lavender/70" aria-hidden="true" />
               </button>
             ))}
+
+            {hasMoreHistory && (
+              <button
+                type="button"
+                disabled={isLoadingMoreHistory}
+                onClick={() => void loadMoreHistory()}
+                className="w-full min-h-[46px] rounded-2xl border border-white/[0.08] bg-surface text-sm font-medium text-lavender-bright hover:border-white/20 hover:text-white disabled:opacity-50 transition"
+              >
+                {isLoadingMoreHistory ? 'Loading older workouts...' : 'Load older workouts'}
+              </button>
+            )}
           </div>
         )}
       </section>
@@ -161,26 +175,45 @@ export function HistoryView() {
               {selectedWorkout.exercises.map((ex, idx) => (
                 <div
                   key={`${ex.exerciseId}-${idx}`}
-                  className="flex items-center justify-between gap-3 rounded-xl bg-surface-subtle border border-white/[0.06] px-3.5 py-3"
+                  className="rounded-xl bg-surface-subtle border border-white/[0.06] px-3.5 py-3 space-y-2"
                 >
-                  <div className="min-w-0">
-                    <p className="text-[14px] font-semibold text-white truncate">{ex.name}</p>
-                    <p className="text-xs text-lavender mt-0.5 tabular-nums">
-                      {ex.setsCompleted} sets ·{' '}
-                      {ex.trackingType === 'timed'
-                        ? `${ex.totalReps} s total`
-                        : `${ex.totalReps} total reps`}
-                      {ex.topWeightLb > 0 ? ` · Top ${ex.topWeightLb} lb` : ''}
-                    </p>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[14px] font-semibold text-white truncate">{ex.name}</p>
+                      <p className="text-xs text-lavender mt-0.5 tabular-nums">
+                        {ex.setsCompleted} sets ·{' '}
+                        {ex.trackingType === 'timed'
+                          ? `${ex.totalReps} s total`
+                          : `${ex.totalReps} total reps`}
+                        {ex.topWeightLb > 0 ? ` · Top ${ex.topWeightLb} lb` : ''}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="text-xs font-medium text-white tabular-nums">
+                        {ex.volumeLb > 0 ? `${ex.volumeLb.toLocaleString('en-US')} lb` : 'BW'}
+                      </p>
+                      {ex.effortRating !== null && (
+                        <p className="text-[11px] text-sun mt-0.5">Effort {ex.effortRating}/10</p>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <p className="text-xs font-medium text-white tabular-nums">
-                      {ex.volumeLb > 0 ? `${ex.volumeLb.toLocaleString('en-US')} lb` : 'BW'}
-                    </p>
-                    {ex.effortRating !== null && (
-                      <p className="text-[11px] text-sun mt-0.5">Effort {ex.effortRating}/10</p>
-                    )}
-                  </div>
+                  {ex.completedSets && ex.completedSets.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1 border-t border-white/[0.05]">
+                      {ex.completedSets.map((setRow) => (
+                        <span
+                          key={setRow.setNumber}
+                          className="rounded-lg bg-surface px-2 py-0.5 text-[11px] text-lavender-bright tabular-nums"
+                        >
+                          S{setRow.setNumber}:{' '}
+                          {ex.trackingType === 'weight_reps'
+                            ? `${setRow.actualReps}×${setRow.actualWeightLb}lb`
+                            : ex.trackingType === 'timed'
+                              ? `${setRow.actualReps}s`
+                              : `${setRow.actualReps} reps`}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

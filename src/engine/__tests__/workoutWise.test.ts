@@ -1,16 +1,41 @@
 import { describe, expect, it, beforeEach } from 'vitest';
-import { EXERCISE_MAP } from '@/data/exercises';
+import {
+  formatResistanceConfig,
+  makeAssignmentId,
+  resolveEffectiveEquipmentForLocation,
+  STANDARD_EQUIPMENT_CATALOG,
+} from '@/data/equipmentCatalog';
+import { EXERCISE_MAP, EXERCISES } from '@/data/exercises';
+import {
+  buildYouTubeNoCookieEmbedUrl,
+  getCuratedVideoRef,
+} from '@/data/exerciseVideos';
 import { createSampleHistory, DEFAULT_PLAN_SETTINGS } from '@/data/sampleData';
 import { evaluateExerciseProgression } from '@/engine/progressionRules';
-import { computeRecoverySummary } from '@/engine/recoveryEngine';
+import { computeRecoverySummary, RECOVERY_LOOKBACK_HOURS } from '@/engine/recoveryEngine';
 import {
   computeProgressionFromEffort,
   generateAdaptiveWorkout,
 } from '@/engine/workoutGenerator';
-import type { PlanSettings } from '@/models/types';
+import {
+  buildDerivedRecoverySnapshot,
+  customEquipmentToFirestore,
+  shouldAcceptRemoteUpdate,
+  stripUndefined,
+} from '@/mappers/firestoreMappers';
+import type {
+  CustomEquipmentItem,
+  LocationInventoryAssignment,
+  PlanSettings,
+} from '@/models/types';
+import {
+  getRecoveryWindowCutoffISO,
+  validateEquipmentPhotoFile,
+} from '@/services/workoutSyncService';
 import { useWorkoutStore } from '@/stores/useWorkoutStore';
 import { getLocalDateISO, parseLocalDateISO } from '@/utils/dateUtils';
 import { calculatePlates } from '@/utils/plateCalc';
+import { getSyncStatusDisplay } from '@/utils/syncStatusDisplay';
 
 describe('Adaptive Workout Generator', () => {
   it('generates exclusively bodyweight & calisthenics exercises under no_equipment', () => {
@@ -384,6 +409,446 @@ describe('Completion-Based Recovery Flow', () => {
     expect(recoveryAfterRetries.muscles.triceps.readinessPct).toBe(
       recoveryAfterFirst.muscles.triceps.readinessPct,
     );
+  });
+
+  it('5. persists individual completedSet records and collision-resistant workout IDs', () => {
+    useWorkoutStore.getState().logSet('ex-triceps', 1, 12, 70);
+    useWorkoutStore.getState().logSet('ex-triceps', 2, 11, 75);
+    useWorkoutStore.getState().submitExerciseEffort('ex-triceps', 9);
+
+    const completed = useWorkoutStore.getState().completeWorkout('controlled-workout-1');
+    expect(completed?.exercises[0].completedSets).toHaveLength(2);
+    expect(completed?.exercises[0].completedSets?.[0].actualWeightLb).toBe(70);
+    expect(completed?.exercises[0].completedSets?.[1].actualReps).toBe(11);
+    expect(completed?.exercises[0].completedSets?.[1].actualWeightLb).toBe(75);
+
+    const nextA = useWorkoutStore.getState().activeWorkout.id;
+    useWorkoutStore.getState().regenerateWorkout();
+    const nextB = useWorkoutStore.getState().activeWorkout.id;
+    expect(nextA).not.toBe(nextB);
+    expect(nextA.startsWith('wk-')).toBe(true);
+  });
+});
+
+describe('Phase 1 & 2 — Sync Mappers, Reconciliation & Account Isolation', () => {
+  it('strips nested undefined fields safely for Firestore', () => {
+    const cleaned = stripUndefined({
+      id: 'wk-1',
+      optionalNote: undefined,
+      nested: { a: 1, b: undefined },
+      list: [{ x: 1, y: undefined }],
+    });
+    expect('optionalNote' in cleaned).toBe(false);
+    expect('b' in cleaned.nested).toBe(false);
+    expect('y' in cleaned.list[0]).toBe(false);
+  });
+
+  it('does not blindly overwrite newer local or unsynced data with an older remote snapshot', () => {
+    expect(
+      shouldAcceptRemoteUpdate({
+        localUpdatedAt: '2026-12-26T15:00:00.000Z',
+        remoteUpdatedAt: '2026-12-26T14:55:00.000Z',
+        hasPendingLocalWrites: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldAcceptRemoteUpdate({
+        localUpdatedAt: '2026-12-26T14:00:00.000Z',
+        remoteUpdatedAt: '2026-12-26T15:00:00.000Z',
+        hasPendingLocalWrites: true,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldAcceptRemoteUpdate({
+        localUpdatedAt: '2026-12-26T14:00:00.000Z',
+        remoteUpdatedAt: '2026-12-26T15:00:00.000Z',
+        hasPendingLocalWrites: false,
+      }),
+    ).toBe(true);
+  });
+
+  it('starts cloud accounts clean (never syncing demo history) and isolates sign-out state', () => {
+    useWorkoutStore.getState().resetDemoData();
+    expect(useWorkoutStore.getState().history.length).toBeGreaterThan(0); // demo workouts in guest mode
+
+    // User customizes goal before signing in
+    useWorkoutStore.getState().updatePlan({ goal: 'build_strength' });
+
+    useWorkoutStore.getState().connectCloudAccount('uid-alice');
+    expect(useWorkoutStore.getState().activeUid).toBe('uid-alice');
+    expect(useWorkoutStore.getState().history).toHaveLength(0); // demo workouts excluded
+    expect(Object.keys(useWorkoutStore.getState().progressions)).toHaveLength(0);
+    expect(useWorkoutStore.getState().plan.goal).toBe('build_strength'); // user plan preserved
+
+    // Derived recovery snapshot is explicitly marked derived & rebuildable
+    const summary = computeRecoverySummary([], 'full_body');
+    const snap = buildDerivedRecoverySnapshot(summary, null);
+    expect(snap.derived).toBe(true);
+    expect(snap.rebuildableFromHistory).toBe(true);
+
+    // Sign out clears account context cleanly
+    useWorkoutStore.getState().disconnectCloudAccount();
+    expect(useWorkoutStore.getState().activeUid).toBeNull();
+  });
+
+  it('derives the Firestore recovery query cutoff directly from RECOVERY_LOOKBACK_HOURS', () => {
+    const now = new Date('2026-12-26T18:00:00.000Z');
+    const cutoffISO = getRecoveryWindowCutoffISO(now);
+    const diffHours = (now.getTime() - new Date(cutoffISO).getTime()) / (60 * 60 * 1000);
+
+    // Matches RECOVERY_LOOKBACK_HOURS plus a 1-hour clock-skew cushion
+    expect(RECOVERY_LOOKBACK_HOURS).toBe(120);
+    expect(diffHours).toBe(RECOVERY_LOOKBACK_HOURS + 1);
+  });
+});
+
+describe('Phase 3 — Equipment Catalog, Explicit Location Inventory & Custom Equipment', () => {
+  beforeEach(() => {
+    useWorkoutStore.getState().resetDemoData();
+  });
+
+  it('keeps per-location equipment configs independent and never auto-moves equipment', () => {
+    const store = useWorkoutStore.getState();
+    const gymDbId = makeAssignmentId('gym', 'standard', 'dumbbells');
+    const homeDbId = makeAssignmentId('home', 'standard', 'dumbbells');
+
+    store.updateAssignmentConfig(gymDbId, '5–120 lb commercial rack');
+    store.updateAssignmentConfig(homeDbId, 'Adjustable 5–50 lb');
+
+    const inv = useWorkoutStore.getState().locationInventory;
+    expect(inv.find((a) => a.id === gymDbId)?.configNote).toBe('5–120 lb commercial rack');
+    expect(inv.find((a) => a.id === homeDbId)?.configNote).toBe('Adjustable 5–50 lb');
+
+    // Assigning a custom item to Home and Gym creates two independent location assignments
+    const rings: CustomEquipmentItem = {
+      id: 'eq-rings-1',
+      title: 'Wood Gymnastic Rings',
+      description: 'Suspended rings',
+      category: 'rope_suspension',
+      capabilityTag: 'pullup_bar',
+      specs: '18 ft straps',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    useWorkoutStore.getState().upsertCustomEquipment(rings, [
+      { locationId: 'home', configNote: 'Garage ceiling mount' },
+      { locationId: 'gym', configNote: 'Rig rack bay 2' },
+    ]);
+
+    const afterInv = useWorkoutStore.getState().locationInventory;
+    expect(
+      afterInv.find((a) => a.id === makeAssignmentId('home', 'custom', 'eq-rings-1'))?.configNote,
+    ).toBe('Garage ceiling mount');
+    expect(
+      afterInv.find((a) => a.id === makeAssignmentId('gym', 'custom', 'eq-rings-1'))?.configNote,
+    ).toBe('Rig rack bay 2');
+
+    // Unassigning from Home leaves Gym untouched
+    useWorkoutStore.getState().unassignEquipmentFromLocation('home', 'custom', 'eq-rings-1');
+    const finalInv = useWorkoutStore.getState().locationInventory;
+    expect(finalInv.some((a) => a.id === makeAssignmentId('home', 'custom', 'eq-rings-1'))).toBe(
+      false,
+    );
+    expect(finalInv.some((a) => a.id === makeAssignmentId('gym', 'custom', 'eq-rings-1'))).toBe(
+      true,
+    );
+  });
+
+  it('never lets an unmapped custom Other item silently qualify for barbell exercises', () => {
+    const fakeBarbell: CustomEquipmentItem = {
+      id: 'eq-other-1',
+      title: 'Barbell', // misleading display name — MUST NOT match by name!
+      description: 'Custom unmapped item',
+      category: 'other',
+      capabilityTag: 'unmapped',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const assignments: LocationInventoryAssignment[] = [
+      {
+        id: makeAssignmentId('home', 'custom', 'eq-other-1'),
+        locationId: 'home',
+        equipmentType: 'custom',
+        equipmentId: 'eq-other-1',
+        assignedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ];
+
+    const effective = resolveEffectiveEquipmentForLocation('home', assignments, [fakeBarbell]);
+    expect(effective).not.toContain('barbell');
+    expect(effective).toHaveLength(0);
+  });
+
+  it('validates custom equipment photo file type and 5 MB size cap', () => {
+    const validFile = new File([new Uint8Array(1024)], 'bar.jpg', { type: 'image/jpeg' });
+    const badType = new File([new Uint8Array(1024)], 'manual.pdf', { type: 'application/pdf' });
+    const tooLarge = new File([new Uint8Array(6 * 1024 * 1024)], 'huge.png', {
+      type: 'image/png',
+    });
+
+    expect(validateEquipmentPhotoFile(validFile)).toBeNull();
+    expect(validateEquipmentPhotoFile(badType)).toContain('JPEG');
+    expect(validateEquipmentPhotoFile(tooLarge)).toContain('5 MB');
+  });
+
+  it('keeps offline custom equipment photos locally, strips data URLs from Firestore, and uploads on reconnect', async () => {
+    const sampleDataUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/';
+    const nowISO = new Date().toISOString();
+    const offlineItem: CustomEquipmentItem = {
+      id: 'eq-offline-1',
+      title: 'Safety Squat Bar',
+      description: 'Cambered padded squat bar',
+      category: 'bars_plates',
+      capabilityTag: 'barbell',
+      specs: '65 lb bar weight',
+      pendingPhotoDataUrl: sampleDataUrl,
+      createdAt: nowISO,
+      updatedAt: nowISO,
+    };
+
+    // Firestore mapper MUST never write local pendingPhotoDataUrl or raw data: URLs to Firestore
+    const firestorePayload = customEquipmentToFirestore(
+      { ...offlineItem, photoUrl: sampleDataUrl },
+      'uid-alice',
+    );
+    expect(firestorePayload.pendingPhotoDataUrl).toBeUndefined();
+    expect(firestorePayload.photoUrl).toBeUndefined();
+    expect(firestorePayload.title).toBe('Safety Squat Bar');
+
+    // Save locally while offline/signed out, then connect account
+    useWorkoutStore.getState().upsertCustomEquipment(offlineItem, [{ locationId: 'home' }]);
+    expect(
+      useWorkoutStore.getState().customEquipment.find((c) => c.id === 'eq-offline-1')
+        ?.pendingPhotoDataUrl,
+    ).toBe(sampleDataUrl);
+
+    useWorkoutStore.getState().connectCloudAccount('uid-alice');
+
+    // A failed upload must preserve pendingPhotoDataUrl for retry
+    const failedResult = await useWorkoutStore
+      .getState()
+      .flushPendingCustomEquipmentPhotos(async () => {
+        throw new Error('Network offline');
+      });
+    expect(failedResult).toEqual({ uploadedCount: 0, failedCount: 1 });
+    expect(
+      useWorkoutStore.getState().customEquipment.find((c) => c.id === 'eq-offline-1')
+        ?.pendingPhotoDataUrl,
+    ).toBe(sampleDataUrl);
+
+    // When online, flush uploads the queued photo and replaces pendingPhotoDataUrl with Storage URL
+    let uploadedFilename = '';
+    const successResult = await useWorkoutStore
+      .getState()
+      .flushPendingCustomEquipmentPhotos(async (uid, eqId, file) => {
+        uploadedFilename = file.name;
+        return {
+          photoPath: `users/${uid}/equipment/${eqId}/${file.name}`,
+          photoUrl: `https://storage.example.test/${uid}/${eqId}.jpg`,
+        };
+      });
+    expect(successResult).toEqual({ uploadedCount: 1, failedCount: 0 });
+    expect(uploadedFilename).toBe('eq-offline-1.jpg');
+
+    const updated = useWorkoutStore
+      .getState()
+      .customEquipment.find((c) => c.id === 'eq-offline-1');
+    expect(updated?.pendingPhotoDataUrl).toBeUndefined();
+    expect(updated?.photoPath).toBe('users/uid-alice/equipment/eq-offline-1/eq-offline-1.jpg');
+    expect(updated?.photoUrl).toBe('https://storage.example.test/uid-alice/eq-offline-1.jpg');
+
+    useWorkoutStore.getState().disconnectCloudAccount();
+  });
+
+  it('includes the complete 9-category standard equipment catalog with unique IDs', () => {
+    const ids = new Set(STANDARD_EQUIPMENT_CATALOG.map((item) => item.id));
+    expect(ids.size).toBe(STANDARD_EQUIPMENT_CATALOG.length);
+    expect(STANDARD_EQUIPMENT_CATALOG.length).toBe(74);
+
+    const labels = STANDARD_EQUIPMENT_CATALOG.map((i) => i.label);
+    for (const required of [
+      'Dumbbells',
+      'Kettlebells',
+      'Medicine Ball',
+      'Barbells',
+      'Plates',
+      'Trap Bar',
+      'Yoke',
+      'Glute Ham Raise Bench',
+      'Crossover Cable',
+      'Mini Loop Bands',
+      'BOSU® Balance Trainer',
+      'Hammer Strength (Leverage) Machine (all forms)',
+      'Pendulum Squat Machine',
+      'Freemotion Machine (all forms)',
+      'TRX',
+      'Battle Ropes',
+      'Rings',
+      'Rope',
+    ]) {
+      expect(labels).toContain(required);
+    }
+  });
+
+  it('supports independent location-specific variable resistance and caps generated dumbbell weights', () => {
+    const store = useWorkoutStore.getState();
+    const homeDbId = makeAssignmentId('home', 'standard', 'dumbbells');
+    const gymDbId = makeAssignmentId('gym', 'standard', 'dumbbells');
+
+    // Cap Home dumbbells at 35 lb while keeping Gym at 120 lb
+    store.updateAssignmentConfig(homeDbId, '', {
+      kind: 'weights_lb',
+      weightsLb: [5, 10, 15, 20, 25, 30, 35],
+      minWeightLb: 5,
+      maxWeightLb: 35,
+    });
+
+    const homeAssignment = useWorkoutStore
+      .getState()
+      .locationInventory.find((a) => a.id === homeDbId);
+    const gymAssignment = useWorkoutStore
+      .getState()
+      .locationInventory.find((a) => a.id === gymDbId);
+
+    expect(homeAssignment?.resistanceConfig?.maxWeightLb).toBe(35);
+    expect(homeAssignment?.configNote).toBe('5–35 lb');
+    expect(gymAssignment?.resistanceConfig?.maxWeightLb).toBe(120);
+
+    // Band resistance formatting works cleanly
+    expect(
+      formatResistanceConfig({ kind: 'band_levels', bandLevels: ['light', 'heavy'] }),
+    ).toBe('Light, Heavy');
+
+    // Switching to Home with advanced experience caps dumbbell exercises at 35 lb
+    useWorkoutStore.getState().setActiveLocation('home');
+    const homeWorkout = useWorkoutStore.getState().activeWorkout;
+    for (const ex of homeWorkout.exercises) {
+      const def = EXERCISE_MAP[ex.exerciseId];
+      if (def?.requiredEquipment.includes('dumbbells') && ex.targetWeightLb > 0) {
+        expect(ex.targetWeightLb).toBeLessThanOrEqual(35);
+      }
+    }
+  });
+});
+
+describe('Phase 4 — Curated How-To Video & Offline Fallback Guarantees', () => {
+  it('uses youtube-nocookie embeds with autoplay=0 and preserves written instructions offline', () => {
+    const deadliftVideo = getCuratedVideoRef('barbell_deadlift');
+    expect(deadliftVideo).toBeDefined();
+    expect(deadliftVideo?.externalUrl).toContain('youtube.com/watch');
+
+    const embedUrl = buildYouTubeNoCookieEmbedUrl(deadliftVideo!.videoId);
+    expect(embedUrl).toContain('youtube-nocookie.com/embed/');
+    expect(embedUrl).toContain('autoplay=0');
+
+    // Every exercise always has offline-safe written instructions, target muscles, and form phases
+    for (const ex of EXERCISES) {
+      expect(ex.instructions.length).toBeGreaterThanOrEqual(3);
+      expect(ex.primaryMuscles.length).toBeGreaterThanOrEqual(1);
+      expect(ex.formPhases.length).toBeGreaterThanOrEqual(3);
+    }
+  });
+});
+
+describe('Sync Status Display Wording (PlanView & SyncStatusBadge)', () => {
+  const sampleUser = {
+    uid: 'uid-frank',
+    displayName: 'Frank M',
+    email: 'frank@example.com',
+    photoURL: null,
+  };
+
+  it('distinguishes signed-out online ("Local Only") from signed-out offline ("Offline · Local Only")', () => {
+    const signedOutOnline = getSyncStatusDisplay({
+      user: null,
+      isOnline: true,
+      syncStatus: 'local_only',
+      pendingWriteCount: 0,
+      firebaseAvailable: false,
+    });
+    expect(signedOutOnline.title).toBe('Local Only');
+    expect(signedOutOnline.subtitle).toBe('Saved on this device.');
+    expect(signedOutOnline.badgeLabel).toBe('Local');
+    expect(signedOutOnline.title.toLowerCase()).not.toContain('offline');
+
+    const signedOutOffline = getSyncStatusDisplay({
+      user: null,
+      isOnline: false,
+      syncStatus: 'local_only',
+      pendingWriteCount: 0,
+      firebaseAvailable: true,
+    });
+    expect(signedOutOffline.title).toBe('Offline · Local Only');
+    expect(signedOutOffline.subtitle).toContain('saved on this device');
+    expect(signedOutOffline.badgeLabel).toBe('Offline');
+  });
+
+  it('shows synced only when signed in, online, synced, and with zero pending writes', () => {
+    const synced = getSyncStatusDisplay({
+      user: sampleUser,
+      isOnline: true,
+      syncStatus: 'synced',
+      pendingWriteCount: 0,
+    });
+    expect(synced.title).toBe('Frank M');
+    expect(synced.subtitle).toBe('Cloud sync: synced');
+    expect(synced.badgeLabel).toBe('Synced');
+    expect(synced.tone).toBe('synced');
+
+    // Falls back to email when displayName is absent
+    const emailOnly = getSyncStatusDisplay({
+      user: { ...sampleUser, displayName: null },
+      isOnline: true,
+      syncStatus: 'synced',
+      pendingWriteCount: 0,
+    });
+    expect(emailOnly.title).toBe('frank@example.com');
+
+    // Does not falsely report synced while writes are still pending even if online
+    const pendingWhileOnline = getSyncStatusDisplay({
+      user: sampleUser,
+      isOnline: true,
+      syncStatus: 'synced',
+      pendingWriteCount: 2,
+    });
+    expect(pendingWhileOnline.subtitle).toBe('Syncing (2 pending)');
+    expect(pendingWhileOnline.badgeLabel).toBe('Syncing');
+    expect(pendingWhileOnline.tone).toBe('syncing');
+  });
+
+  it('shows queued offline state and calm non-alarming error/paused states while keeping local use clear', () => {
+    const offlineQueued = getSyncStatusDisplay({
+      user: sampleUser,
+      isOnline: false,
+      syncStatus: 'offline_pending',
+      pendingWriteCount: 3,
+    });
+    expect(offlineQueued.subtitle).toContain('Offline · changes queued');
+    expect(offlineQueued.badgeLabel).toBe('Offline (3)');
+    expect(offlineQueued.tone).toBe('warning');
+
+    const syncErr = getSyncStatusDisplay({
+      user: sampleUser,
+      isOnline: true,
+      syncStatus: 'error',
+      pendingWriteCount: 0,
+    });
+    expect(syncErr.badgeLabel).toBe('Sync issue');
+    expect(syncErr.subtitle).toContain('saved on this device');
+    expect(syncErr.tone).toBe('error');
+
+    const authPaused = getSyncStatusDisplay({
+      user: sampleUser,
+      isOnline: true,
+      syncStatus: 'auth_paused',
+      pendingWriteCount: 0,
+    });
+    expect(authPaused.badgeLabel).toBe('Sync paused');
+    expect(authPaused.subtitle).toContain('local training remains available');
+    expect(authPaused.tone).toBe('warning');
   });
 });
 

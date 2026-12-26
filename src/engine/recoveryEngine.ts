@@ -10,6 +10,12 @@ import type {
   WorkoutFormat,
 } from '@/models/types';
 
+/**
+ * Single source of truth for the recovery engine lookback horizon (5 days).
+ * Shared with Firestore workout queries so recovery never starves due to pagination.
+ */
+export const RECOVERY_LOOKBACK_HOURS = 120;
+
 const ALL_MUSCLES: MuscleGroupId[] = [
   'chest',
   'front_delts',
@@ -128,7 +134,7 @@ export function computeRecoverySummary(
   for (const session of history) {
     const completedMs = new Date(session.completedAt).getTime();
     const hoursAgo = Math.max(0.05, (nowMs - completedMs) / (1000 * 60 * 60));
-    if (hoursAgo > 120) continue; // Fully recovered after 5 days
+    if (hoursAgo > RECOVERY_LOOKBACK_HOURS) continue; // Fully recovered beyond lookback window
 
     for (const ex of session.exercises) {
       if (ex.setsCompleted <= 0) continue;

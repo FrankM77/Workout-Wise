@@ -29,6 +29,8 @@ export default defineConfig(({ mode }) => {
         output: {
           manualChunks: {
             'react-vendor': ['react', 'react-dom', 'react-router-dom'],
+            'firebase-core': ['firebase/app', 'firebase/auth', 'firebase/storage'],
+            'firebase-firestore': ['firebase/firestore'],
             'state-vendor': ['zustand'],
             'icons-vendor': ['lucide-react'],
           },

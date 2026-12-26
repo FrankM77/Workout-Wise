@@ -1,6 +1,7 @@
 import { SlidersHorizontal } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { BrandLogo } from '@/components/ui/BrandLogo';
+import { SyncStatusBadge } from '@/components/ui/SyncStatusBadge';
 import type { MainTab } from '@/models/types';
 import { triggerHaptic } from '@/utils/haptics';
 
@@ -69,26 +70,29 @@ export function TopNavigation() {
             </nav>
           )}
 
-          {/* Plan / Done right action */}
-          {isPlanView ? (
-            <button
-              type="button"
-              onClick={() => handleTabClick('/')}
-              className="min-h-[40px] rounded-full bg-coral-muted border border-coral/30 px-5 py-2 text-sm font-semibold text-coral hover:bg-coral/25 active:scale-95 transition"
-            >
-              Done
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => handleTabClick('/plan')}
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-full bg-surface border border-white/[0.08] px-3.5 py-2 text-[13px] font-medium text-lavender-bright hover:border-white/20 hover:text-white active:scale-95 transition"
-              aria-label="Open training plan and equipment settings"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5 text-sun" aria-hidden="true" />
-              <span>Plan</span>
-            </button>
-          )}
+          {/* Plan / Done right action + Sync badge */}
+          <div className="flex items-center gap-2">
+            {!isPlanView && <SyncStatusBadge onClick={() => handleTabClick('/plan')} />}
+            {isPlanView ? (
+              <button
+                type="button"
+                onClick={() => handleTabClick('/')}
+                className="min-h-[40px] rounded-full bg-coral-muted border border-coral/30 px-5 py-2 text-sm font-semibold text-coral hover:bg-coral/25 active:scale-95 transition"
+              >
+                Done
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => handleTabClick('/plan')}
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-full bg-surface border border-white/[0.08] px-3.5 py-2 text-[13px] font-medium text-lavender-bright hover:border-white/20 hover:text-white active:scale-95 transition"
+                aria-label="Open training plan and equipment settings"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-sun" aria-hidden="true" />
+                <span>Plan</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Mobile / Tablet Segmented Pill Bar */}

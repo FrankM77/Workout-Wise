@@ -15,6 +15,80 @@ export type EquipmentId =
   | 'jump_rope'
   | 'bodyweight';
 
+export type EquipmentCategoryId =
+  | 'small_weights'
+  | 'bars_plates'
+  | 'benches_racks'
+  | 'cable_machines'
+  | 'resistance_bands'
+  | 'balls_accessories'
+  | 'plated_machines'
+  | 'weight_machines'
+  | 'rope_suspension'
+  | 'other';
+
+export type ResistanceKind = 'weights_lb' | 'plates_lb' | 'band_levels';
+
+export type BandResistanceLevel =
+  | 'extra_light'
+  | 'light'
+  | 'medium'
+  | 'heavy'
+  | 'extra_heavy';
+
+export interface LocationResistanceConfig {
+  kind: ResistanceKind;
+  weightsLb?: number[];
+  minWeightLb?: number;
+  maxWeightLb?: number;
+  incrementLb?: number;
+  bandLevels?: BandResistanceLevel[];
+}
+
+export interface StandardEquipmentItem {
+  id: string;
+  label: string;
+  category: EquipmentCategoryId;
+  /** Stable capability matched by the workout generator ('unmapped' never auto-qualifies). */
+  capability: EquipmentId | 'unmapped';
+  description?: string;
+  resistanceKind?: ResistanceKind;
+  defaultSpec?: string;
+}
+
+export interface CustomEquipmentItem {
+  id: string;
+  ownerUid?: string;
+  title: string;
+  description: string;
+  category: EquipmentCategoryId;
+  /**
+   * Stable equipment capability matched by the workout generator.
+   * 'unmapped' items never silently satisfy exercises requiring specific gear.
+   */
+  capabilityTag: EquipmentId | 'unmapped';
+  specs?: string;
+  photoPath?: string;
+  photoUrl?: string;
+  /** Local-only compressed preview queued for deferred Firebase Storage upload when back online. Never written to Firestore. */
+  pendingPhotoDataUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LocationInventoryAssignment {
+  id: string;
+  locationId: Exclude<LocationId, 'no_equipment'>;
+  equipmentType: 'standard' | 'custom';
+  equipmentId: string;
+  /** Independent per-location configuration summary (e.g. "5–50 lb" at Home vs "5–120 lb" at Gym). */
+  configNote?: string;
+  /** Structured location-specific weight, plate, or band resistance options. */
+  resistanceConfig?: LocationResistanceConfig;
+  assignedAt: string;
+  updatedAt: string;
+}
+
 export type GoalId =
   | 'build_muscle'
   | 'build_strength'
@@ -99,6 +173,16 @@ export interface ExerciseFormPhase {
   durationSec: number;
 }
 
+export interface ExerciseVideoReference {
+  provider: 'youtube';
+  videoId: string;
+  title: string;
+  channel: string;
+  duration: string;
+  embedAllowed: boolean;
+  externalUrl: string;
+}
+
 export interface ExerciseDefinition {
   id: string;
   name: string;
@@ -116,6 +200,7 @@ export interface ExerciseDefinition {
   summaryCue: string;
   instructions: string[];
   videoDuration: string;
+  videoRef?: ExerciseVideoReference;
   formPhases: ExerciseFormPhase[];
 }
 
@@ -127,6 +212,14 @@ export interface PlannedSet {
   actualWeightLb: number;
   completed: boolean;
   completedAt?: string;
+}
+
+export interface CompletedSetRecord {
+  setNumber: number;
+  actualReps: number;
+  actualWeightLb: number;
+  completed: true;
+  completedAt: string;
 }
 
 export interface WorkoutExercise {
@@ -153,6 +246,7 @@ export interface ActiveWorkout {
   coachSummary: string;
   adaptationReason: string;
   startedAt: string | null; // ISO timestamp when user pressed Start Workout
+  updatedAt?: string; // ISO timestamp for reconciliation
   exercises: WorkoutExercise[];
 }
 
@@ -165,6 +259,7 @@ export interface CompletedWorkoutExercise {
   topWeightLb: number;
   volumeLb: number;
   effortRating: number | null;
+  completedSets?: CompletedSetRecord[];
 }
 
 export interface CompletedWorkout {
@@ -200,6 +295,7 @@ export interface PlanSettings {
   activeLocation: LocationId;
   locationEquipment: Record<LocationId, EquipmentId[]>;
   customEquipmentByLocation: Record<LocationId, string[]>;
+  updatedAt?: string;
 }
 
 export type ReadinessTier = 'rested' | 'ready' | 'moderate' | 'recovering' | 'needs_recovery';
@@ -225,6 +321,28 @@ export interface RecoverySummary {
   recommendedReason: string;
   muscles: Record<MuscleGroupId, MuscleReadinessItem>;
 }
+
+/**
+ * Derived convenience snapshot persisted on workout completion.
+ * Completed workouts remain the sole source of truth; this snapshot is always rebuildable.
+ */
+export interface RecoverySnapshot {
+  derived: true;
+  rebuildableFromHistory: true;
+  lastAppliedWorkoutId: string | null;
+  computedAt: string;
+  overallScore: number;
+  recommendedFocus: SessionFocus;
+  muscles: Record<MuscleGroupId, Pick<MuscleReadinessItem, 'readinessPct' | 'tier' | 'statusLabel'>>;
+}
+
+export type SyncStatus =
+  | 'local_only'
+  | 'syncing'
+  | 'synced'
+  | 'offline_pending'
+  | 'auth_paused'
+  | 'error';
 
 export interface RestTimerState {
   isOpen: boolean;

@@ -1,12 +1,18 @@
+import {
+  getLocationMaxWeightForCapability,
+  resolveEffectiveEquipmentForLocation,
+} from '@/data/equipmentCatalog';
 import { EXERCISES } from '@/data/exercises';
 import { LOCATION_META } from '@/data/metadata';
 import { evaluateExerciseProgression } from '@/engine/progressionRules';
 import type {
   ActiveWorkout,
+  CustomEquipmentItem,
   EquipmentId,
   ExerciseDefinition,
   ExerciseProgression,
   GoalId,
+  LocationInventoryAssignment,
   MovementPattern,
   PlannedSet,
   PlanSettings,
@@ -15,6 +21,14 @@ import type {
   WorkoutExercise,
 } from '@/models/types';
 import { getLocalDateISO } from '@/utils/dateUtils';
+
+export function createCollisionResistantWorkoutId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `wk-${crypto.randomUUID()}`;
+  }
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `wk-${Date.now().toString(36)}-${rand}`;
+}
 
 /**
  * Checks whether an exercise can be performed using the active location's equipment inventory.
@@ -242,6 +256,8 @@ export interface GenerateWorkoutOptions {
   plan: PlanSettings;
   recovery: RecoverySummary;
   progressions: Record<string, ExerciseProgression>;
+  locationInventory?: LocationInventoryAssignment[];
+  customEquipment?: CustomEquipmentItem[];
   overrideFocus?: SessionFocus;
   variationSeed?: number;
   now?: Date;
@@ -251,12 +267,21 @@ export function generateAdaptiveWorkout({
   plan,
   recovery,
   progressions,
+  locationInventory,
+  customEquipment = [],
   overrideFocus,
   variationSeed = 0,
   now = new Date(),
 }: GenerateWorkoutOptions): ActiveWorkout {
   const isNoEquipment = plan.activeLocation === 'no_equipment';
-  const availableEquipment = plan.locationEquipment[plan.activeLocation] ?? [];
+  const availableEquipment = locationInventory
+    ? resolveEffectiveEquipmentForLocation(
+        plan.activeLocation,
+        locationInventory,
+        customEquipment,
+        plan.locationEquipment,
+      )
+    : (plan.locationEquipment[plan.activeLocation] ?? []);
   const targetCount = getTargetExerciseCount(plan.durationMinutes);
 
   const focus: SessionFocus =
@@ -318,10 +343,28 @@ export function generateAdaptiveWorkout({
     const base = getGoalPrescription(plan.goal, ex, plan.experience);
     const prev = progressions[ex.id];
 
-    const targetWeightLb =
+    let targetWeightLb =
       ex.trackingType === 'weight_reps'
         ? (prev?.recommendedWeightLb ?? ex.defaultWeightLb[plan.experience])
         : 0;
+
+    let locationCapNote: string | undefined;
+    if (ex.trackingType === 'weight_reps' && locationInventory && !isNoEquipment) {
+      const capEquip = ex.requiredEquipment.find(
+        (eq) => eq === 'dumbbells' || eq === 'kettlebells',
+      );
+      if (capEquip) {
+        const maxAtLoc = getLocationMaxWeightForCapability(
+          plan.activeLocation,
+          capEquip,
+          locationInventory,
+        );
+        if (maxAtLoc !== null && targetWeightLb > maxAtLoc) {
+          targetWeightLb = maxAtLoc;
+          locationCapNote = `Capped to ${maxAtLoc} lb based on ${LOCATION_META[plan.activeLocation].label} inventory.`;
+        }
+      }
+    }
 
     const targetReps = prev?.recommendedReps ?? base.reps;
 
@@ -353,7 +396,7 @@ export function generateAdaptiveWorkout({
       restSec: base.restSec,
       sets,
       effortRating: null,
-      adaptationNote: prev?.lastNote,
+      adaptationNote: locationCapNote ?? prev?.lastNote,
     };
   });
 
@@ -369,8 +412,9 @@ export function generateAdaptiveWorkout({
     adaptationReason = `Targets adjusted on ${adaptedCount} movement${adaptedCount > 1 ? 's' : ''} from your recent effort ratings.`;
   }
 
+  const nowISO = now.toISOString();
   return {
-    id: `workout-${getLocalDateISO(now)}-${variationSeed}`,
+    id: createCollisionResistantWorkoutId(),
     title: focus,
     dateISO: getLocalDateISO(now),
     locationId: plan.activeLocation,
@@ -378,6 +422,7 @@ export function generateAdaptiveWorkout({
     coachSummary: 'Generated for your goals and adapts to your progress.',
     adaptationReason,
     startedAt: null,
+    updatedAt: nowISO,
     exercises: workoutExercises,
   };
 }
