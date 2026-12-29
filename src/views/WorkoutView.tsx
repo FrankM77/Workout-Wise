@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Building2,
   CheckCircle2,
   ChevronRight,
@@ -14,16 +15,18 @@ import {
   Timer,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { DailyReadinessSheet } from '@/components/modals/DailyReadinessSheet';
 import { ExerciseLogModal } from '@/components/modals/ExerciseLogModal';
 import { LocationSwitcherModal } from '@/components/modals/LocationSwitcherModal';
 import { ProgressionRulesModal } from '@/components/modals/ProgressionRulesModal';
+import { Button, Card, Pill } from '@/components/ui';
 import { ExerciseCard } from '@/components/workout/ExerciseCard';
 import { LOCATION_META } from '@/data/metadata';
 import { useRecovery } from '@/hooks/useRecovery';
 import { useWeeklyProgress } from '@/hooks/useWeeklyProgress';
-import type { LocationId } from '@/models/types';
+import type { DailyReadinessRating, LocationId } from '@/models/types';
 import { useWorkoutStore } from '@/stores/useWorkoutStore';
-import { formatDurationCompact, getTimeOfDayGreeting } from '@/utils/dateUtils';
+import { formatDurationCompact, getLocalDateISO, getTimeOfDayGreeting } from '@/utils/dateUtils';
 import { triggerHaptic } from '@/utils/haptics';
 
 function LocationIcon({ locationId }: { locationId: LocationId }) {
@@ -45,6 +48,8 @@ export function WorkoutView() {
   const activeWorkout = useWorkoutStore((s) => s.activeWorkout);
   const plan = useWorkoutStore((s) => s.plan);
   const restTimer = useWorkoutStore((s) => s.restTimer);
+  const dailyReadinessByDate = useWorkoutStore((s) => s.dailyReadinessByDate);
+  const setDailyReadinessRating = useWorkoutStore((s) => s.setDailyReadinessRating);
   const startWorkout = useWorkoutStore((s) => s.startWorkout);
   const toggleSetCompleteQuick = useWorkoutStore((s) => s.toggleSetCompleteQuick);
   const completeWorkout = useWorkoutStore((s) => s.completeWorkout);
@@ -60,7 +65,12 @@ export function WorkoutView() {
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null);
   const [locationSheetOpen, setLocationSheetOpen] = useState(false);
   const [rulesSheetOpen, setRulesSheetOpen] = useState(false);
+  const [checkInMode, setCheckInMode] = useState<'pre_workout' | 'override' | null>(null);
   const isCompletingRef = useRef(false);
+
+  const todayISO = getLocalDateISO();
+  const loggedReadinessToday = dailyReadinessByDate?.[todayISO];
+  const currentReadinessRating: DailyReadinessRating = loggedReadinessToday ?? 3;
 
   const selectedExercise = useMemo(
     () => activeWorkout.exercises.find((e) => e.instanceId === selectedInstanceId) ?? null,
@@ -108,6 +118,15 @@ export function WorkoutView() {
     }
   };
 
+  const isSessionInProgress = Boolean(activeWorkout.startedAt) || hasProgress;
+
+  const openFirstIncompleteExercise = (workout = activeWorkout) => {
+    const nextIncomplete = workout.exercises.find((ex) => ex.sets.some((s) => !s.completed));
+    if (nextIncomplete) {
+      setSelectedInstanceId(nextIncomplete.instanceId);
+    }
+  };
+
   const handlePrimaryCta = () => {
     triggerHaptic('medium');
     if (allComplete) {
@@ -116,16 +135,29 @@ export function WorkoutView() {
       return;
     }
 
+    // Intercept fresh (unstarted) sessions with a 1-tap readiness check-in; never block resuming sessions
+    if (!isSessionInProgress) {
+      setCheckInMode('pre_workout');
+      return;
+    }
+
     if (!activeWorkout.startedAt) {
       startWorkout();
     }
+    openFirstIncompleteExercise();
+  };
 
-    const nextIncomplete = activeWorkout.exercises.find((ex) =>
-      ex.sets.some((s) => !s.completed),
-    );
-    if (nextIncomplete) {
-      setSelectedInstanceId(nextIncomplete.instanceId);
+  const handleCheckInSelect = (rating: DailyReadinessRating) => {
+    if (checkInMode === 'pre_workout') {
+      // Single atomic update: persists rating, regenerates unstarted workout preserving focusOverride, and starts session
+      setCheckInMode(null);
+      setDailyReadinessRating(rating, todayISO, { startSession: true });
+      openFirstIncompleteExercise(useWorkoutStore.getState().activeWorkout);
+      return;
     }
+
+    setCheckInMode(null);
+    setDailyReadinessRating(rating, todayISO);
   };
 
   const handleFinishEarly = () => {
@@ -197,26 +229,27 @@ export function WorkoutView() {
           </p>
         </div>
 
-        <button
-          type="button"
+        <Pill
+          tone="neutral"
           onClick={() => {
             triggerHaptic('light');
             regenerateWorkout();
           }}
-          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-white/[0.08] bg-surface px-3.5 py-1.5 text-xs font-medium text-lavender-bright hover:border-white/20 hover:text-white active:scale-95 transition"
+          className="border-white/[0.08] bg-surface px-3.5 text-xs hover:border-white/20"
           title="Generate a fresh variation for today"
         >
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Swap plan</span>
-        </button>
+        </Pill>
       </div>
 
       {/* Responsive layout: single-column mobile-first, balanced 2-col on desktop */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Main Workout Card */}
-        <section
+        <Card
+          as="section"
           aria-label="Today's generated workout"
-          className="lg:col-span-8 rounded-[24px] bg-surface border border-white/[0.06] p-4 sm:p-5 shadow-card"
+          className="lg:col-span-8"
         >
           {/* Workout Header Row */}
           <div className="flex items-start justify-between gap-3">
@@ -230,19 +263,33 @@ export function WorkoutView() {
               </p>
             </div>
 
-            {/* Active Location Pill (1-tap location switcher) */}
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic('light');
-                setLocationSheetOpen(true);
-              }}
-              className="inline-flex shrink-0 min-h-[38px] items-center gap-1.5 rounded-full border border-white/10 bg-surface-elevated px-3.5 py-1.5 text-[13px] font-medium text-white hover:border-coral/50 active:scale-95 transition"
-              aria-label={`Current location: ${locationInfo.label}. Tap to switch location or equipment.`}
-            >
-              <LocationIcon locationId={activeWorkout.locationId} />
-              <span>{locationInfo.shortLabel}</span>
-            </button>
+            {/* Workout Header Action Pills (Daily Feeling Override + 1-tap Location Switcher) */}
+            <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+              <Pill
+                tone={loggedReadinessToday ? 'moderate' : 'neutral'}
+                onClick={() => {
+                  triggerHaptic('light');
+                  setCheckInMode('override');
+                }}
+                aria-label={`Daily readiness feeling: ${currentReadinessRating} out of 5. Tap to adjust.`}
+              >
+                <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Feeling: {currentReadinessRating}/5</span>
+              </Pill>
+
+              <Pill
+                tone="neutral"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setLocationSheetOpen(true);
+                }}
+                className="px-3.5 text-[13px] text-white hover:border-coral/50"
+                aria-label={`Current location: ${locationInfo.label}. Tap to switch location or equipment.`}
+              >
+                <LocationIcon locationId={activeWorkout.locationId} />
+                <span>{locationInfo.shortLabel}</span>
+              </Pill>
+            </div>
           </div>
 
           {/* Adaptive Coach Callout Banner (tap to inspect progression rules) */}
@@ -308,11 +355,11 @@ export function WorkoutView() {
               />
             ))}
           </div>
-        </section>
+        </Card>
 
         {/* Desktop Side Panel (Session Controls & Context) */}
         <aside className="hidden lg:flex lg:col-span-4 flex-col gap-4 sticky top-24">
-          <div className="rounded-[24px] bg-surface border border-white/[0.06] p-5 shadow-card space-y-4">
+          <Card padding="none" className="p-5 space-y-4">
             <div>
               <p className="text-xs font-medium uppercase tracking-wider text-lavender">
                 Session Controls
@@ -322,10 +369,11 @@ export function WorkoutView() {
               </p>
             </div>
 
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="lg"
+              fullWidth
               onClick={handlePrimaryCta}
-              className="flex w-full min-h-[52px] items-center justify-center gap-2 rounded-full bg-coral px-5 py-3.5 text-[15px] font-semibold text-white shadow-coral hover:bg-coral-hover active:scale-[0.99] transition"
             >
               {allComplete ? (
                 <>
@@ -343,16 +391,18 @@ export function WorkoutView() {
                   <span>Start Workout</span>
                 </>
               )}
-            </button>
+            </Button>
 
             {hasProgress && !allComplete && (
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="md"
+                fullWidth
                 onClick={handleFinishEarly}
-                className="w-full min-h-[44px] rounded-full border border-sun/30 bg-sun-soft px-4 py-2.5 text-sm font-semibold text-sun hover:bg-sun/20 transition"
+                className="min-h-[44px] border-sun/30 bg-sun-soft text-sun hover:bg-sun/20 hover:border-sun/45 hover:text-sun"
               >
                 Finish Workout ({completedSets} sets logged)
-              </button>
+              </Button>
             )}
 
             <div className="grid grid-cols-2 gap-2.5 pt-1">
@@ -383,10 +433,10 @@ export function WorkoutView() {
                 <span>Plate Calc</span>
               </button>
             </div>
-          </div>
+          </Card>
 
           {/* Recovery & Equipment Snapshot */}
-          <div className="rounded-[24px] bg-surface border border-white/[0.06] p-5 space-y-3">
+          <Card padding="none" className="p-5 space-y-3 shadow-none">
             <div className="flex items-center justify-between">
               <span className="text-sm font-semibold text-white">{recovery.headline}</span>
               <span className="text-xs font-semibold text-sun">{recovery.overallScore}%</span>
@@ -404,7 +454,7 @@ export function WorkoutView() {
                 Edit ({plan.activeLocation === 'no_equipment' ? 'Bodyweight' : `${plan.locationEquipment[plan.activeLocation].length} items`})
               </button>
             </div>
-          </div>
+          </Card>
         </aside>
       </div>
 
@@ -445,10 +495,11 @@ export function WorkoutView() {
           </div>
 
           <div className="flex gap-2">
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="lg"
               onClick={handlePrimaryCta}
-              className="flex flex-1 min-h-[54px] items-center justify-center gap-2 rounded-full bg-coral px-5 py-3.5 text-[16px] font-semibold text-white shadow-coral hover:bg-coral-hover active:scale-[0.99] transition"
+              className="flex-1 min-h-[54px] text-[16px]"
             >
               {allComplete ? (
                 <>
@@ -466,16 +517,17 @@ export function WorkoutView() {
                   <span>Start Workout</span>
                 </>
               )}
-            </button>
+            </Button>
 
             {hasProgress && !allComplete && (
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="md"
                 onClick={handleFinishEarly}
-                className="min-h-[54px] shrink-0 rounded-full border border-sun/35 bg-surface px-4 text-sm font-semibold text-sun hover:bg-sun-soft active:scale-95 transition"
+                className="min-h-[54px] shrink-0 border-sun/35 bg-surface text-sun hover:bg-sun-soft hover:border-sun/50 hover:text-sun"
               >
                 Finish
-              </button>
+              </Button>
             )}
           </div>
         </div>
@@ -499,6 +551,17 @@ export function WorkoutView() {
       <LocationSwitcherModal
         isOpen={locationSheetOpen}
         onClose={() => setLocationSheetOpen(false)}
+      />
+
+      {/* Pre-Workout & Mid-Session Daily Readiness Check-In Sheet */}
+      <DailyReadinessSheet
+        isOpen={checkInMode !== null}
+        mode={checkInMode ?? 'override'}
+        currentRating={currentReadinessRating}
+        hasLoggedRatingToday={Boolean(loggedReadinessToday)}
+        isSessionActive={isSessionInProgress}
+        onSelect={handleCheckInSelect}
+        onClose={() => setCheckInMode(null)}
       />
 
       {/* Transparent Progression Rules & Queued Targets Sheet */}

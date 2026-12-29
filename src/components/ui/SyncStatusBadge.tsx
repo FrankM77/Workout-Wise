@@ -24,7 +24,7 @@ export function SyncStatusBadge({ onClick }: SyncStatusBadgeProps) {
 
   if (display.tone === 'synced') {
     tone = 'text-lavender-bright border-white/[0.08] bg-surface';
-    icon = <Cloud className="h-3.5 w-3.5 text-[#67c873]" aria-hidden="true" />;
+    icon = <Cloud className="h-3.5 w-3.5 text-readiness-fresh" aria-hidden="true" />;
   } else if (display.tone === 'syncing') {
     tone = 'text-white border-white/15 bg-surface';
     icon = <Loader2 className="h-3.5 w-3.5 text-sun animate-spin" aria-hidden="true" />;

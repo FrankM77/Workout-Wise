@@ -317,7 +317,7 @@ export interface UserSyncCallbacks {
 
 /**
  * Subscribes to all owner-scoped Firestore collections for a signed-in user.
- * Guarantees 100% of completed workouts within the 5-day recovery window are always loaded
+ * Guarantees 100% of completed workouts within the 7-day (168h) recovery & MRV window are always loaded
  * alongside the initial paginated History window.
  */
 export function subscribeToUserWorkspace(
@@ -376,16 +376,18 @@ export function subscribeToUserWorkspace(
     ),
   );
 
-  // 4. Workouts: combine recovery-window query (last 120h) + initial paginated history page
+  // 4. Workouts: combine recovery-window query (RECOVERY_LOOKBACK_HOURS = 168h, unbounded) + initial paginated history page
   let recoveryWindowMap = new Map<string, CompletedWorkout>();
   let recentPageMap = new Map<string, CompletedWorkout>();
   let hasMoreHistory = false;
 
   const emitMergedWorkouts = (meta: { fromCache: boolean; hasPendingWrites: boolean }) => {
     const merged = new Map<string, CompletedWorkout>([...recentPageMap, ...recoveryWindowMap]);
-    const list = Array.from(merged.values()).sort(
-      (a, b) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime(),
-    );
+    const list = Array.from(merged.values()).sort((a, b) => {
+      const aMs = new Date(a.completedAt).getTime();
+      const bMs = new Date(b.completedAt).getTime();
+      return (Number.isFinite(bMs) ? bMs : 0) - (Number.isFinite(aMs) ? aMs : 0);
+    });
     callbacks.onWorkouts(list, { ...meta, hasMoreHistory });
   };
 
@@ -400,10 +402,13 @@ export function subscribeToUserWorkspace(
       ),
       (snap) => {
         recoveryWindowMap = new Map(
-          snap.docs.map((d) => [
-            d.id,
-            completedWorkoutFromFirestore(d.id, d.data() as Record<string, unknown>),
-          ]),
+          snap.docs.map((d) => {
+            const workout = completedWorkoutFromFirestore(
+              d.id,
+              d.data() as Record<string, unknown>,
+            );
+            return [workout.sourceWorkoutId ?? workout.id, workout];
+          }),
         );
         emitMergedWorkouts({
           fromCache: snap.metadata.fromCache,

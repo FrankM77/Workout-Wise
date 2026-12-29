@@ -1,0 +1,125 @@
+/*
+ * Workout Wise — Centralized Semantic Design Tokens
+ * Pure visual token layer: defines exact existing colors, radii, elevation, and typography.
+ * Override inside a `[data-theme="..."]` selector to preview alternate palettes without editing components.
+ */
+
+:root {
+  /* ==========================================================================
+   * Tier 1: Raw Palette Channels (space-separated RGB for Tailwind alpha modifiers)
+   * ========================================================================== */
+  --raw-canvas: 23 23 32;             /* #171720 */
+  --raw-surface: 36 36 48;            /* #242430 */
+  --raw-surface-elevated: 43 43 57;   /* #2b2b39 */
+  --raw-surface-subtle: 30 30 41;     /* #1e1e29 */
+  --raw-surface-warm: 41 39 35;       /* #292723 */
+
+  --raw-text-primary: 255 255 255;    /* #ffffff */
+  --raw-text-bright: 198 197 212;     /* #c6c5d4 */
+  --raw-text-secondary: 154 153 170;  /* #9a99aa */
+  --raw-text-muted: 117 116 135;      /* #757487 */
+
+  --raw-accent-primary: 231 71 112;       /* #e74770 */
+  --raw-accent-primary-hover: 240 84 124; /* #f0547c */
+  --raw-accent-primary-active: 209 58 97; /* #d13a61 */
+  --raw-accent-warm: 232 219 125;         /* #e8db7d */
+
+  /* Domain Readiness Scale (exact values used in RecoveryView, BodyMap, and status badges) */
+  --raw-readiness-fresh: 103 200 115;      /* #67c873 */
+  --raw-readiness-ready: 164 209 97;       /* #a4d161 */
+  --raw-readiness-moderate: 229 212 110;   /* #e5d46e */
+  --raw-readiness-recovering: 236 142 75;  /* #ec8e4b */
+  --raw-readiness-fatigued: 230 90 90;     /* #e65a5a */
+
+  /* Legacy recovery.* Tailwind scale */
+  --raw-recovery-rested: 92 201 118;       /* #5cc976 */
+  --raw-recovery-ready: 165 212 96;        /* #a5d460 */
+  --raw-recovery-moderate: 232 219 125;    /* #e8db7d */
+  --raw-recovery-recovering: 240 148 77;   /* #f0944d */
+  --raw-recovery-fatigued: 232 88 88;      /* #e85858 */
+
+  /* ==========================================================================
+   * Tier 2: Semantic Tokens
+   * ========================================================================== */
+
+  /* Surface & Text */
+  --color-bg-canvas: rgb(var(--raw-canvas));
+  --color-bg-surface: rgb(var(--raw-surface));
+  --color-bg-surface-elevated: rgb(var(--raw-surface-elevated));
+  --color-bg-surface-subtle: rgb(var(--raw-surface-subtle));
+  --color-bg-surface-warm: rgb(var(--raw-surface-warm));
+
+  --color-border-subtle: rgba(255, 255, 255, 0.06);
+  --color-border-default: rgba(255, 255, 255, 0.08);
+  --color-border-strong: rgba(255, 255, 255, 0.14);
+
+  --color-text-primary: rgb(var(--raw-text-primary));
+  --color-text-bright: rgb(var(--raw-text-bright));
+  --color-text-secondary: rgb(var(--raw-text-secondary));
+  --color-text-muted: rgb(var(--raw-text-muted));
+
+  /* Brand & Actions */
+  --color-accent-primary: rgb(var(--raw-accent-primary));
+  --color-accent-primary-hover: rgb(var(--raw-accent-primary-hover));
+  --color-accent-primary-active: rgb(var(--raw-accent-primary-active));
+  --color-accent-soft: rgba(231, 71, 112, 0.16);
+  --color-accent-warm: rgb(var(--raw-accent-warm));
+  --color-accent-warm-soft: rgba(232, 219, 125, 0.14);
+
+  /* Domain Readiness Scale */
+  --color-readiness-fresh: rgb(var(--raw-readiness-fresh));
+  --color-readiness-ready: rgb(var(--raw-readiness-ready));
+  --color-readiness-moderate: rgb(var(--raw-readiness-moderate));
+  --color-readiness-recovering: rgb(var(--raw-readiness-recovering));
+  --color-readiness-fatigued: rgb(var(--raw-readiness-fatigued));
+
+  /* Controls, Overlays & BodyMap SVG Neutrals */
+  --color-track-neutral: #323244;
+  --color-ring-track: #2e2e3d;
+  --color-scrollbar-thumb: #333344;
+  --color-overlay-backdrop: rgba(0, 0, 0, 0.7);
+
+  --color-bodymap-underlay-start: #4c5067;
+  --color-bodymap-underlay-end: #42465b;
+  --color-bodymap-neutral-start: #61657a;
+  --color-bodymap-neutral-mid: #565a6e;
+  --color-bodymap-neutral-end: #4c5064;
+  --color-bodymap-stroke-neutral: #585c74;
+  --color-bodymap-stroke-muscle: #5e627c;
+  --color-bodymap-stroke-outline: #5a5e78;
+
+  /* Shapes (Radii) */
+  --radius-card: 1.5rem;          /* 24px */
+  --radius-card-compact: 1.375rem; /* 22px */
+  --radius-control: 1rem;         /* 16px */
+  --radius-input: 0.75rem;        /* 12px */
+  --radius-sheet: 1.5rem;         /* 24px */
+  --radius-button: 9999px;
+  --radius-pill: 9999px;
+
+  /* Typography */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", Inter, system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Elevation */
+  --shadow-card: 0 8px 24px -8px rgba(0, 0, 0, 0.45);
+  --shadow-sheet: 0 -12px 40px rgba(0, 0, 0, 0.6);
+  --shadow-coral: 0 8px 24px -6px rgba(231, 71, 112, 0.45);
+  --shadow-slider-thumb: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
+/*
+ * Theme-ready stub: toggle `document.documentElement.dataset.theme = 'alt-preview'`
+ * to experiment with an alternate palette or corner radius system without touching components.
+ *
+ * [data-theme="alt-preview"] {
+ *   --raw-canvas: 15 18 25;
+ *   --raw-surface: 24 29 40;
+ *   --raw-surface-elevated: 32 39 54;
+ *   --raw-surface-subtle: 19 23 33;
+ *   --raw-accent-primary: 244 91 105;
+ *   --color-accent-soft: rgba(244, 91, 105, 0.16);
+ *   --radius-card: 1.25rem;
+ *   --radius-sheet: 1.25rem;
+ * }
+ */

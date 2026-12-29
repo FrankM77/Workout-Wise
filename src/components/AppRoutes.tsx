@@ -32,7 +32,7 @@ const PlanView = lazyWithRetry(() =>
 function ViewFallback() {
   return (
     <div className="mx-auto w-full max-w-5xl px-4 sm:px-6 pt-8">
-      <div className="h-44 rounded-[24px] bg-surface animate-pulse border border-white/[0.05]" />
+      <div className="h-44 rounded-card bg-surface animate-pulse border border-white/[0.05]" />
     </div>
   );
 }

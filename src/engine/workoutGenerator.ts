@@ -209,7 +209,7 @@ function getPatternBlueprints(focus: SessionFocus): MovementPattern[] {
   }
 }
 
-function scoreExerciseCandidate(
+export function scoreExerciseCandidate(
   exercise: ExerciseDefinition,
   recovery: RecoverySummary,
   availableEquipment: EquipmentId[],
@@ -224,8 +224,7 @@ function scoreExerciseCandidate(
   let score = primaryReadiness;
 
   // Prefer equipment-rich movements when equipment is available (so Gym feels like Gym, not pure bodyweight)
-  const usesGear =
-    exercise.requiredEquipment.length > 0 && exercise.requiredEquipment[0] !== 'bodyweight';
+  const usesGear = exercise.requiredEquipment.some((eq) => eq !== 'bodyweight');
   if (!isNoEquipment && usesGear) {
     score += 18;
     // Slight preference for barbell/dumbbells compounds at Gym
@@ -286,7 +285,9 @@ export function generateAdaptiveWorkout({
 
   const focus: SessionFocus =
     overrideFocus ??
-    (plan.workoutFormat === 'full_body' ? recovery.recommendedFocus : recovery.recommendedFocus);
+    (plan.workoutFormat === 'full_body' && recovery.overallScore >= 68
+      ? 'Full Body'
+      : recovery.recommendedFocus);
 
   const eligible = EXERCISES.filter(
     (ex) =>
@@ -302,6 +303,14 @@ export function generateAdaptiveWorkout({
           isExerciseAllowedForEquipment(ex, availableEquipment, isNoEquipment),
         );
 
+  const compareExerciseCandidates = (a: ExerciseDefinition, b: ExerciseDefinition): number => {
+    const scoreDiff =
+      scoreExerciseCandidate(b, recovery, availableEquipment, isNoEquipment, variationSeed) -
+      scoreExerciseCandidate(a, recovery, availableEquipment, isNoEquipment, variationSeed);
+    if (scoreDiff !== 0) return scoreDiff;
+    return a.id.localeCompare(b.id);
+  };
+
   const blueprint = getPatternBlueprints(focus);
   const chosen: ExerciseDefinition[] = [];
   const chosenIds = new Set<string>();
@@ -310,11 +319,7 @@ export function generateAdaptiveWorkout({
     if (chosen.length >= targetCount) break;
     const candidates = pool
       .filter((ex) => ex.pattern === pattern && !chosenIds.has(ex.id))
-      .sort(
-        (a, b) =>
-          scoreExerciseCandidate(b, recovery, availableEquipment, isNoEquipment, variationSeed) -
-          scoreExerciseCandidate(a, recovery, availableEquipment, isNoEquipment, variationSeed),
-      );
+      .sort(compareExerciseCandidates);
 
     if (candidates.length > 0) {
       chosen.push(candidates[0]);
@@ -326,11 +331,7 @@ export function generateAdaptiveWorkout({
   if (chosen.length < targetCount) {
     const remaining = pool
       .filter((ex) => !chosenIds.has(ex.id) && ex.pattern !== 'warmup')
-      .sort(
-        (a, b) =>
-          scoreExerciseCandidate(b, recovery, availableEquipment, isNoEquipment, variationSeed) -
-          scoreExerciseCandidate(a, recovery, availableEquipment, isNoEquipment, variationSeed),
-      );
+      .sort(compareExerciseCandidates);
 
     for (const ex of remaining) {
       if (chosen.length >= targetCount) break;
@@ -339,6 +340,7 @@ export function generateAdaptiveWorkout({
     }
   }
 
+  const nowMs = now.getTime();
   const workoutExercises: WorkoutExercise[] = chosen.map((ex, idx) => {
     const base = getGoalPrescription(plan.goal, ex, plan.experience);
     const prev = progressions[ex.id];
@@ -349,20 +351,24 @@ export function generateAdaptiveWorkout({
         : 0;
 
     let locationCapNote: string | undefined;
+    let appliedLocationCapLb: number | undefined;
     if (ex.trackingType === 'weight_reps' && locationInventory && !isNoEquipment) {
-      const capEquip = ex.requiredEquipment.find(
-        (eq) => eq === 'dumbbells' || eq === 'kettlebells',
-      );
-      if (capEquip) {
+      let minCapLb: number | null = null;
+      for (const eq of ex.requiredEquipment) {
+        if (eq === 'bodyweight') continue;
         const maxAtLoc = getLocationMaxWeightForCapability(
           plan.activeLocation,
-          capEquip,
+          eq,
           locationInventory,
         );
-        if (maxAtLoc !== null && targetWeightLb > maxAtLoc) {
-          targetWeightLb = maxAtLoc;
-          locationCapNote = `Capped to ${maxAtLoc} lb based on ${LOCATION_META[plan.activeLocation].label} inventory.`;
+        if (maxAtLoc !== null) {
+          minCapLb = minCapLb === null ? maxAtLoc : Math.min(minCapLb, maxAtLoc);
         }
+      }
+      if (minCapLb !== null && targetWeightLb > minCapLb) {
+        targetWeightLb = minCapLb;
+        appliedLocationCapLb = minCapLb;
+        locationCapNote = `Capped to ${minCapLb} lb based on ${LOCATION_META[plan.activeLocation].label} inventory.`;
       }
     }
 
@@ -384,8 +390,10 @@ export function generateAdaptiveWorkout({
       completed: false,
     }));
 
+    const adaptationNote = [locationCapNote, prev?.lastNote].filter(Boolean).join(' ') || undefined;
+
     return {
-      instanceId: `${ex.id}-${idx}-${Date.now()}`,
+      instanceId: `${ex.id}-${idx}-${nowMs}`,
       exerciseId: ex.id,
       name: ex.name,
       visual: ex.visual,
@@ -396,7 +404,8 @@ export function generateAdaptiveWorkout({
       restSec: base.restSec,
       sets,
       effortRating: null,
-      adaptationNote: locationCapNote ?? prev?.lastNote,
+      adaptationNote,
+      ...(appliedLocationCapLb !== undefined ? { locationCapLb: appliedLocationCapLb } : {}),
     };
   });
 
@@ -408,6 +417,8 @@ export function generateAdaptiveWorkout({
     adaptationReason = 'Built exclusively from bodyweight & calisthenics movements for your recovery state.';
   } else if (plan.limitations.length > 0) {
     adaptationReason = `Tailored for ${locLabel} equipment while protecting your noted limitations.`;
+  } else if (focus === 'Full Body' && recovery.fatiguedMuscles.length > 0) {
+    adaptationReason = `Full-body balance prioritizing fresh muscles while giving ${recovery.fatiguedMuscles[0].label.toLowerCase()} extra recovery.`;
   } else if (adaptedCount > 0) {
     adaptationReason = `Targets adjusted on ${adaptedCount} movement${adaptedCount > 1 ? 's' : ''} from your recent effort ratings.`;
   }

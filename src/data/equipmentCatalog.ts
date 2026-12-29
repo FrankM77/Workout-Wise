@@ -746,6 +746,10 @@ export function getLocationMaxWeightForCapability(
     if (!item || item.capability !== capability || !a.resistanceConfig) continue;
 
     const cfg = a.resistanceConfig;
+    // Only 'weights_lb' configs represent a max usable unit/stack load; 'plates_lb' lists
+    // individual plate denominations (e.g. 45 lb) and 'band_levels' has no lb ceiling.
+    if (cfg.kind !== 'weights_lb') continue;
+
     const candidateMax =
       typeof cfg.maxWeightLb === 'number'
         ? cfg.maxWeightLb

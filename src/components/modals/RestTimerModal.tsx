@@ -63,7 +63,7 @@ export function RestTimerModal() {
               cx="98"
               cy="98"
               r={radius}
-              stroke="#2e2e3d"
+              stroke="var(--color-ring-track)"
               strokeWidth="10"
               fill="none"
             />
@@ -71,7 +71,11 @@ export function RestTimerModal() {
               cx="98"
               cy="98"
               r={radius}
-              stroke={restTimer.remainingSeconds === 0 ? '#e8db7d' : '#e74770'}
+              stroke={
+                restTimer.remainingSeconds === 0
+                  ? 'var(--color-accent-warm)'
+                  : 'var(--color-accent-primary)'
+              }
               strokeWidth="10"
               strokeLinecap="round"
               fill="none"

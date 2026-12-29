@@ -105,15 +105,15 @@ function AnatomicalFigure({
         <defs>
           {/* Lighter muted slate underlay keeps internal crevices low-contrast rather than dark */}
           <linearGradient id={`${prefix}-underlay`} x1="20%" y1="0%" x2="80%" y2="100%">
-            <stop offset="0%" stopColor="#4c5067" />
-            <stop offset="100%" stopColor="#42465b" />
+            <stop offset="0%" stopColor="var(--color-bodymap-underlay-start)" />
+            <stop offset="100%" stopColor="var(--color-bodymap-underlay-end)" />
           </linearGradient>
 
           {/* Calm matte slate shading for neutral structural regions (head, neck, knees, hands, feet) */}
           <linearGradient id={`${prefix}-neutral`} x1="20%" y1="0%" x2="80%" y2="100%">
-            <stop offset="0%" stopColor="#61657a" />
-            <stop offset="55%" stopColor="#565a6e" />
-            <stop offset="100%" stopColor="#4c5064" />
+            <stop offset="0%" stopColor="var(--color-bodymap-neutral-start)" />
+            <stop offset="55%" stopColor="var(--color-bodymap-neutral-mid)" />
+            <stop offset="100%" stopColor="var(--color-bodymap-neutral-end)" />
           </linearGradient>
 
           {/* Soft, matte per-muscle contour shading (toned-down contrast, no glossy highlight) */}
@@ -178,7 +178,7 @@ function AnatomicalFigure({
                     key={`${part.slug}-${idx}`}
                     d={d}
                     fill={`url(#${prefix}-neutral)`}
-                    stroke="#585c74"
+                    stroke="var(--color-bodymap-stroke-neutral)"
                     strokeOpacity="0.32"
                     strokeWidth="0.85"
                     strokeLinejoin="round"
@@ -221,7 +221,7 @@ function AnatomicalFigure({
                       ? `url(#${prefix}-muscle-sel-${muscleId})`
                       : `url(#${prefix}-muscle-${muscleId})`
                   }
-                  stroke={isSelected ? shadeHex(baseColor, 0.2) : '#5e627c'}
+                  stroke={isSelected ? shadeHex(baseColor, 0.2) : 'var(--color-bodymap-stroke-muscle)'}
                   strokeOpacity={isSelected ? 0.5 : 0.28}
                   strokeWidth={isSelected ? '1.3' : '0.85'}
                   strokeLinejoin="round"
@@ -237,7 +237,7 @@ function AnatomicalFigure({
           <path
             d={outlinePath}
             fill="none"
-            stroke="#5a5e78"
+            stroke="var(--color-bodymap-stroke-outline)"
             strokeOpacity="0.65"
             strokeWidth="1.2"
             vectorEffect="non-scaling-stroke"

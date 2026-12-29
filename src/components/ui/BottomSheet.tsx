@@ -44,12 +44,13 @@ export function BottomSheet({
       aria-label={title}
     >
       <div
-        className="fixed inset-0 bg-black/70 backdrop-blur-[2px] transition-opacity"
+        className="fixed inset-0 backdrop-blur-[2px] transition-opacity"
+        style={{ backgroundColor: 'var(--color-overlay-backdrop)' }}
         onClick={onClose}
         aria-hidden="true"
       />
       <div
-        className={`relative z-10 w-full ${maxWidthClass} max-h-[92dvh] flex flex-col rounded-t-[24px] sm:rounded-[24px] bg-surface border border-white/10 shadow-sheet overflow-hidden`}
+        className={`relative z-10 w-full ${maxWidthClass} max-h-[92dvh] flex flex-col rounded-t-sheet sm:rounded-sheet bg-surface border border-white/10 shadow-sheet overflow-hidden`}
       >
         {/* Mobile drag handle */}
         <div className="flex justify-center pt-2.5 pb-1 sm:hidden" aria-hidden="true">

@@ -1,4 +1,5 @@
 import { Check, Sparkles } from 'lucide-react';
+import { Card, Pill } from '@/components/ui';
 import { ExerciseThumbnail } from '@/components/ui/ExerciseThumbnail';
 import type { WorkoutExercise } from '@/models/types';
 
@@ -25,11 +26,13 @@ export function ExerciseCard({ exercise, onOpen, onQuickToggle }: ExerciseCardPr
   const isPartial = completedCount > 0 && !isAllDone;
 
   return (
-    <div
-      className={`group flex items-center gap-3.5 rounded-2xl border px-3 py-3 transition ${
+    <Card
+      variant="inset"
+      padding="sm"
+      className={`group flex items-center gap-3.5 transition ${
         isAllDone
           ? 'border-sun/25 bg-surface-subtle/80'
-          : 'border-white/[0.06] bg-surface-subtle hover:border-white/[0.12]'
+          : 'hover:border-white/[0.12]'
       }`}
     >
       {/* Main tap area opens exercise logging sheet */}
@@ -64,9 +67,9 @@ export function ExerciseCard({ exercise, onOpen, onQuickToggle }: ExerciseCardPr
                 </span>
               )}
               {exercise.effortRating !== null && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-sun-soft px-2 py-0.5 text-sun font-medium">
+                <Pill tone="moderate" size="sm" className="border-transparent bg-sun-soft px-2 text-sun">
                   Effort {exercise.effortRating}/10
-                </span>
+                </Pill>
               )}
               {!isPartial && exercise.effortRating === null && exercise.adaptationNote && (
                 <span className="inline-flex items-center gap-1 text-sun/90 truncate max-w-[210px]">
@@ -106,6 +109,6 @@ export function ExerciseCard({ exercise, onOpen, onQuickToggle }: ExerciseCardPr
           <span className="h-7 w-7 rounded-full border-2 border-white/25 group-hover:border-white/45 transition" />
         )}
       </button>
-    </div>
+    </Card>
   );
 }

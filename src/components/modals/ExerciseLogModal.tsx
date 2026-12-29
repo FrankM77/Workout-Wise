@@ -431,8 +431,8 @@ export function ExerciseLogModal({
                 }}
                 className="ww-slider w-full"
                 style={{
-                  background: `linear-gradient(90deg, #e74770 0%, #e74770 ${sliderPct}%, #323244 ${sliderPct}%, #323244 100%)`,
-                  borderRadius: '9999px',
+                  background: `linear-gradient(90deg, var(--color-accent-primary) 0%, var(--color-accent-primary) ${sliderPct}%, var(--color-track-neutral) ${sliderPct}%, var(--color-track-neutral) 100%)`,
+                  borderRadius: 'var(--radius-pill)',
                   height: '10px',
                 }}
               />

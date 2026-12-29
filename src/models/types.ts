@@ -194,6 +194,8 @@ export interface ExerciseDefinition {
   requiredEquipment: EquipmentId[]; // All items in array must be available at location (empty or ['bodyweight'] = no equipment)
   contraindications: LimitationId[];
   isCompound: boolean;
+  /** Optional relative fatigue multiplier (0.8–1.3, defaults to 1.0) for high-damage/lengthened lifts. */
+  fatigueFactor?: number;
   defaultWeightLb: Record<ExperienceLevel, number>;
   weightIncrementLb: number;
   defaultRestSec: number;
@@ -235,6 +237,8 @@ export interface WorkoutExercise {
   sets: PlannedSet[];
   effortRating: number | null; // 0-10 scale rated after final set
   adaptationNote?: string;
+  /** Present when targetWeightLb was capped by the active location's equipment inventory. */
+  locationCapLb?: number;
 }
 
 export interface ActiveWorkout {
@@ -300,6 +304,13 @@ export interface PlanSettings {
 
 export type ReadinessTier = 'rested' | 'ready' | 'moderate' | 'recovering' | 'needs_recovery';
 
+export type DailyReadinessRating = 1 | 2 | 3 | 4 | 5;
+
+export interface RecoveryEngineOptions {
+  /** Soft 7-day fractional hard-set threshold before applying a cumulative volume penalty (default 16). */
+  hardSetThreshold?: number;
+}
+
 export interface MuscleReadinessItem {
   muscleId: MuscleGroupId;
   label: string;
@@ -309,6 +320,10 @@ export interface MuscleReadinessItem {
   statusLabel: string;
   hoursUntilFull: number;
   lastTrainedLabel: string;
+  /** Rolling 7-day (168h) fractional hard sets (RPE >= 7; primary 1.0, secondary 0.42). */
+  hardSets7d: number;
+  /** Bounded readiness penalty applied when hardSets7d exceeds the soft MRV threshold. */
+  volumePenaltyPct: number;
 }
 
 export interface RecoverySummary {
@@ -319,6 +334,8 @@ export interface RecoverySummary {
   readyMuscles: MuscleReadinessItem[];
   recommendedFocus: SessionFocus;
   recommendedReason: string;
+  /** Cross-body systemic fatigue bleed (percentage points) from heavy compound lifts (RPE >= 8). */
+  systemicFatiguePct: number;
   muscles: Record<MuscleGroupId, MuscleReadinessItem>;
 }
 

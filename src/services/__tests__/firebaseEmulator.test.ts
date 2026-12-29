@@ -6,9 +6,18 @@ import {
   initializeTestEnvironment,
   type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, orderBy, query, setDoc, updateDoc, where } from 'firebase/firestore';
 import { ref, uploadBytes } from 'firebase/storage';
-import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { computeRecoverySummary } from '@/engine/recoveryEngine';
+import {
+  activeWorkoutFromFirestore,
+  activeWorkoutToFirestore,
+  completedWorkoutFromFirestore,
+  completedWorkoutToFirestore,
+} from '@/mappers/firestoreMappers';
+import type { ActiveWorkout, CompletedWorkout } from '@/models/types';
+import { getRecoveryWindowCutoffISO } from '@/services/workoutSyncService';
 
 const PROJECT_ID = 'demo-workout-wise';
 
@@ -160,5 +169,112 @@ describe('Firebase Emulator Security Rules (Firestore & Storage)', () => {
         contentType: 'image/png',
       }),
     );
+  });
+
+  it('queries 120h–168h workouts via getRecoveryWindowCutoffISO and round-trips locationCapLb on activeWorkout', async () => {
+    const aliceDb = testEnv.authenticatedContext('alice').firestore();
+    const fixedNow = new Date('2026-12-29T18:00:00.000Z');
+    const completed145hAgoISO = new Date(
+      fixedNow.getTime() - 145 * 60 * 60 * 1000,
+    ).toISOString();
+
+    const workout145h: CompletedWorkout = {
+      id: 'wk-145h-emu',
+      sourceWorkoutId: 'wk-145h-emu',
+      title: 'Upper Pull',
+      completedAt: completed145hAgoISO,
+      dateISO: completed145hAgoISO.slice(0, 10),
+      durationMinutes: 45,
+      totalVolumeLb: 6500,
+      exerciseCount: 1,
+      locationId: 'gym',
+      averageEffort: 8,
+      exercises: [
+        {
+          exerciseId: 'barbell_curl',
+          name: 'Barbell Biceps Curl',
+          trackingType: 'weight_reps',
+          setsCompleted: 18,
+          totalReps: 180,
+          topWeightLb: 65,
+          volumeLb: 11700,
+          effortRating: 8,
+        },
+      ],
+    };
+
+    await assertSucceeds(
+      setDoc(
+        doc(aliceDb, 'users/alice/workouts/wk-145h-emu'),
+        completedWorkoutToFirestore(workout145h),
+      ),
+    );
+
+    const cutoffISO = getRecoveryWindowCutoffISO(fixedNow);
+    const snap = await assertSucceeds(
+      getDocs(
+        query(
+          collection(aliceDb, 'users/alice/workouts'),
+          where('completedAt', '>=', cutoffISO),
+          orderBy('completedAt', 'desc'),
+        ),
+      ),
+    );
+
+    const fetched = snap.docs.map((d) =>
+      completedWorkoutFromFirestore(d.id, d.data() as Record<string, unknown>),
+    );
+    expect(fetched).toHaveLength(1);
+    const summary = computeRecoverySummary(fetched, 'full_body', fixedNow);
+    expect(summary.muscles.biceps.hardSets7d).toBe(18);
+    expect(summary.muscles.biceps.volumePenaltyPct).toBeGreaterThan(0);
+
+    // Round-trip activeWorkout with locationCapLb through Firestore rules & mappers
+    const cappedActive: ActiveWorkout = {
+      id: 'wk-active-capped',
+      title: 'Upper Push',
+      dateISO: '2026-12-29',
+      locationId: 'home',
+      estimatedMinutes: 60,
+      coachSummary: 'Generated',
+      adaptationReason: 'Capped test',
+      startedAt: null,
+      updatedAt: fixedNow.toISOString(),
+      exercises: [
+        {
+          instanceId: 'db_floor_press-0-1',
+          exerciseId: 'db_floor_press',
+          name: 'Dumbbell Floor Press',
+          visual: 'bench_press',
+          trackingType: 'weight_reps',
+          plannedSets: 4,
+          targetReps: 8,
+          targetWeightLb: 35,
+          restSec: 90,
+          sets: [
+            {
+              setNumber: 1,
+              targetReps: 8,
+              targetWeightLb: 35,
+              actualReps: 8,
+              actualWeightLb: 35,
+              completed: false,
+            },
+          ],
+          effortRating: null,
+          adaptationNote: 'Capped to 35 lb based on Home inventory.',
+          locationCapLb: 35,
+        },
+      ],
+    };
+
+    const activeRef = doc(aliceDb, 'users/alice/state/activeWorkout');
+    await assertSucceeds(setDoc(activeRef, activeWorkoutToFirestore(cappedActive)));
+    const activeSnap = await assertSucceeds(getDoc(activeRef));
+    const hydratedActive = activeWorkoutFromFirestore(
+      activeSnap.data() as Record<string, unknown>,
+    );
+    expect(hydratedActive.exercises[0].locationCapLb).toBe(35);
+    expect(hydratedActive.exercises[0].targetWeightLb).toBe(35);
   });
 });

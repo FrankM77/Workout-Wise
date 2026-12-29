@@ -12,18 +12,31 @@ import {
 } from '@/data/exerciseVideos';
 import { createSampleHistory, DEFAULT_PLAN_SETTINGS } from '@/data/sampleData';
 import { evaluateExerciseProgression } from '@/engine/progressionRules';
-import { computeRecoverySummary, RECOVERY_LOOKBACK_HOURS } from '@/engine/recoveryEngine';
+import {
+  computeRecoverySummary,
+  MAX_WEEKLY_VOLUME_PENALTY,
+  MUSCLE_DECAY_HOURS,
+  RECOVERY_LOOKBACK_HOURS,
+  WEEKLY_HARD_SET_SOFT_THRESHOLD,
+} from '@/engine/recoveryEngine';
 import {
   computeProgressionFromEffort,
   generateAdaptiveWorkout,
+  scoreExerciseCandidate,
 } from '@/engine/workoutGenerator';
 import {
+  activeWorkoutFromFirestore,
+  activeWorkoutToFirestore,
   buildDerivedRecoverySnapshot,
+  completedWorkoutFromFirestore,
+  completedWorkoutToFirestore,
   customEquipmentToFirestore,
+  normalizeTimestampISO,
   shouldAcceptRemoteUpdate,
   stripUndefined,
 } from '@/mappers/firestoreMappers';
 import type {
+  CompletedWorkout,
   CustomEquipmentItem,
   LocationInventoryAssignment,
   PlanSettings,
@@ -498,8 +511,8 @@ describe('Phase 1 & 2 — Sync Mappers, Reconciliation & Account Isolation', () 
     const cutoffISO = getRecoveryWindowCutoffISO(now);
     const diffHours = (now.getTime() - new Date(cutoffISO).getTime()) / (60 * 60 * 1000);
 
-    // Matches RECOVERY_LOOKBACK_HOURS plus a 1-hour clock-skew cushion
-    expect(RECOVERY_LOOKBACK_HOURS).toBe(120);
+    // Matches RECOVERY_LOOKBACK_HOURS (168h / 7-day rolling window) plus a 1-hour clock-skew cushion
+    expect(RECOVERY_LOOKBACK_HOURS).toBe(168);
     expect(diffHours).toBe(RECOVERY_LOOKBACK_HOURS + 1);
   });
 });
@@ -849,6 +862,1075 @@ describe('Sync Status Display Wording (PlanView & SyncStatusBadge)', () => {
     expect(authPaused.badgeLabel).toBe('Sync paused');
     expect(authPaused.subtitle).toContain('local training remains available');
     expect(authPaused.tone).toBe('warning');
+  });
+});
+
+describe('Daily Readiness Check-In, Muscle-Specific Decay & Timestamp Hygiene', () => {
+  const fixedNow = new Date('2026-12-29T18:00:00.000Z');
+
+  function makeSession(
+    id: string,
+    hoursAgo: number,
+    title: CompletedWorkout['title'],
+    exercises: CompletedWorkout['exercises'],
+  ): CompletedWorkout {
+    const completedAt = new Date(fixedNow.getTime() - hoursAgo * 60 * 60 * 1000).toISOString();
+    return {
+      id,
+      sourceWorkoutId: id,
+      title,
+      completedAt,
+      dateISO: completedAt.slice(0, 10),
+      durationMinutes: 45,
+      totalVolumeLb: 5000,
+      exerciseCount: exercises.length,
+      locationId: 'gym',
+      averageEffort: 8,
+      exercises,
+    };
+  }
+
+  it('scales readiness by ±10% across dailyReadinessRating 1–5, clamps to [12, 100], and defaults to a no-op', () => {
+    const history: CompletedWorkout[] = [
+      makeSession('wk-bench', 24, 'Upper Push', [
+        {
+          exerciseId: 'barbell_bench_press',
+          name: 'Barbell Flat Bench Press',
+          trackingType: 'weight_reps',
+          setsCompleted: 4,
+          totalReps: 32,
+          topWeightLb: 185,
+          volumeLb: 5920,
+          effortRating: 8,
+        },
+        {
+          // Heavy session right now to test lower-bound clamping at 12
+          exerciseId: 'barbell_deadlift',
+          name: 'Deadlift',
+          trackingType: 'weight_reps',
+          setsCompleted: 8,
+          totalReps: 40,
+          topWeightLb: 315,
+          volumeLb: 12600,
+          effortRating: 10,
+        },
+      ]),
+      makeSession('wk-deadlift-recent', 1, 'Lower Pull', [
+        {
+          exerciseId: 'barbell_deadlift',
+          name: 'Deadlift',
+          trackingType: 'weight_reps',
+          setsCompleted: 8,
+          totalReps: 40,
+          topWeightLb: 315,
+          volumeLb: 12600,
+          effortRating: 10,
+        },
+      ]),
+    ];
+
+    const omitted = computeRecoverySummary(history, 'full_body', fixedNow);
+    const neutral = computeRecoverySummary(history, 'full_body', fixedNow, 3);
+    expect(omitted.muscles.chest.readinessPct).toBe(neutral.muscles.chest.readinessPct);
+    expect(omitted.overallScore).toBe(neutral.overallScore);
+
+    const r1 = computeRecoverySummary(history, 'full_body', fixedNow, 1);
+    const r2 = computeRecoverySummary(history, 'full_body', fixedNow, 2);
+    const r4 = computeRecoverySummary(history, 'full_body', fixedNow, 4);
+    const r5 = computeRecoverySummary(history, 'full_body', fixedNow, 5);
+
+    // Mid-range muscle scales multiplicatively: readiness * (1 + adj) within ±10%
+    const mid = neutral.muscles.chest.readinessPct;
+    expect(mid).toBeGreaterThan(22);
+    expect(mid).toBeLessThan(90);
+    expect(r1.muscles.chest.readinessPct).toBeLessThan(r2.muscles.chest.readinessPct);
+    expect(r2.muscles.chest.readinessPct).toBeLessThan(mid);
+    expect(mid).toBeLessThan(r4.muscles.chest.readinessPct);
+    expect(r4.muscles.chest.readinessPct).toBeLessThan(r5.muscles.chest.readinessPct);
+    // Allow ±1 rounding tolerance vs. unrounded baseReadiness * multiplier
+    expect(Math.abs(r1.muscles.chest.readinessPct - Math.round(mid * 0.9))).toBeLessThanOrEqual(1);
+    expect(Math.abs(r2.muscles.chest.readinessPct - Math.round(mid * 0.95))).toBeLessThanOrEqual(1);
+    expect(Math.abs(r4.muscles.chest.readinessPct - Math.round(mid * 1.05))).toBeLessThanOrEqual(1);
+    expect(Math.abs(r5.muscles.chest.readinessPct - Math.round(mid * 1.1))).toBeLessThanOrEqual(1);
+
+    // Upper bound clamps at 100 (fresh rested muscles stay 100% on rating 5, drop to 90% on rating 1)
+    const freshNeutral = computeRecoverySummary([], 'full_body', fixedNow, 3);
+    const freshR5 = computeRecoverySummary([], 'full_body', fixedNow, 5);
+    const freshR1 = computeRecoverySummary([], 'full_body', fixedNow, 1);
+    expect(freshNeutral.muscles.calves.readinessPct).toBe(100);
+    expect(freshR5.muscles.calves.readinessPct).toBe(100);
+    expect(freshR1.muscles.calves.readinessPct).toBe(90);
+
+    // Lower bound clamps at 12 and compresses naturally near the floor (12 * 1.1 = 13)
+    expect(neutral.muscles.hamstrings.readinessPct).toBe(12);
+    expect(r1.muscles.hamstrings.readinessPct).toBe(12);
+    expect(r5.muscles.hamstrings.readinessPct).toBe(13);
+  });
+
+  it('decays fatigue slower on hamstrings/quads than on biceps/calves and scales by exercise fatigueFactor', () => {
+    expect(MUSCLE_DECAY_HOURS.hamstrings).toBeGreaterThanOrEqual(42);
+    expect(MUSCLE_DECAY_HOURS.quads).toBeGreaterThanOrEqual(42);
+    expect(MUSCLE_DECAY_HOURS.biceps).toBeLessThanOrEqual(30);
+    expect(MUSCLE_DECAY_HOURS.calves).toBeLessThanOrEqual(30);
+
+    // Log equal set count & effort 36h ago across single-pattern exercises:
+    // db_goblet_squat (quads, fatigueFactor 1.0) vs barbell_curl (biceps, fatigueFactor 1.0)
+    // vs standing_calf_raise (calves, fatigueFactor 1.0) vs single_leg_glute_bridge (hamstrings, fatigueFactor 1.0)
+    const history: CompletedWorkout[] = [
+      makeSession('wk-decay', 36, 'Full Body', [
+        {
+          exerciseId: 'db_goblet_squat',
+          name: 'Dumbbell Goblet Squat',
+          trackingType: 'weight_reps',
+          setsCompleted: 4,
+          totalReps: 32,
+          topWeightLb: 60,
+          volumeLb: 1920,
+          effortRating: 8,
+        },
+        {
+          exerciseId: 'single_leg_glute_bridge',
+          name: 'Single-Leg Glute Bridge',
+          trackingType: 'bodyweight_reps',
+          setsCompleted: 4,
+          totalReps: 40,
+          topWeightLb: 0,
+          volumeLb: 0,
+          effortRating: 8,
+        },
+        {
+          exerciseId: 'barbell_curl',
+          name: 'Barbell Biceps Curl',
+          trackingType: 'weight_reps',
+          setsCompleted: 4,
+          totalReps: 40,
+          topWeightLb: 65,
+          volumeLb: 2600,
+          effortRating: 8,
+        },
+        {
+          exerciseId: 'standing_calf_raise',
+          name: 'Standing Calf Raise',
+          trackingType: 'weight_reps',
+          setsCompleted: 4,
+          totalReps: 48,
+          topWeightLb: 40,
+          volumeLb: 1920,
+          effortRating: 8,
+        },
+      ]),
+    ];
+
+    const summary = computeRecoverySummary(history, 'full_body', fixedNow);
+    expect(summary.muscles.hamstrings.readinessPct).toBeLessThan(
+      summary.muscles.biceps.readinessPct,
+    );
+    expect(summary.muscles.quads.readinessPct).toBeLessThan(summary.muscles.biceps.readinessPct);
+    expect(summary.muscles.hamstrings.readinessPct).toBeLessThan(
+      summary.muscles.calves.readinessPct,
+    );
+    expect(summary.muscles.quads.readinessPct).toBeLessThan(summary.muscles.calves.readinessPct);
+
+    // High fatigueFactor exercise (barbell_rdl, 1.25) produces more hamstring fatigue than neutral (single_leg_glute_bridge, 1.0)
+    const rdlSummary = computeRecoverySummary(
+      [
+        makeSession('wk-rdl', 24, 'Lower Pull', [
+          {
+            exerciseId: 'barbell_rdl',
+            name: 'Barbell Romanian Deadlift',
+            trackingType: 'weight_reps',
+            setsCompleted: 4,
+            totalReps: 32,
+            topWeightLb: 185,
+            volumeLb: 5920,
+            effortRating: 8,
+          },
+        ]),
+      ],
+      'full_body',
+      fixedNow,
+    );
+    const bridgeSummary = computeRecoverySummary(
+      [
+        makeSession('wk-bridge', 24, 'Lower Pull', [
+          {
+            exerciseId: 'single_leg_glute_bridge',
+            name: 'Single-Leg Glute Bridge',
+            trackingType: 'bodyweight_reps',
+            setsCompleted: 4,
+            totalReps: 32,
+            topWeightLb: 0,
+            volumeLb: 0,
+            effortRating: 8,
+          },
+        ]),
+      ],
+      'full_body',
+      fixedNow,
+    );
+    expect(rdlSummary.muscles.hamstrings.readinessPct).toBeLessThan(
+      bridgeSummary.muscles.hamstrings.readinessPct,
+    );
+  });
+
+  it('sorts out-of-order history newest-first and safely ignores malformed timestamps', () => {
+    const olderLowerPush = makeSession('wk-older', 90, 'Lower Push', [
+      {
+        exerciseId: 'standing_calf_raise',
+        name: 'Standing Calf Raise',
+        trackingType: 'weight_reps',
+        setsCompleted: 2,
+        totalReps: 20,
+        topWeightLb: 30,
+        volumeLb: 600,
+        effortRating: 6,
+      },
+    ]);
+    const newerUpperPush = makeSession('wk-newer', 60, 'Upper Push', [
+      {
+        exerciseId: 'db_lateral_raise',
+        name: 'Dumbbell Lateral Raise',
+        trackingType: 'weight_reps',
+        setsCompleted: 1,
+        totalReps: 10,
+        topWeightLb: 15,
+        volumeLb: 150,
+        effortRating: 5,
+      },
+    ]);
+    const invalidTimestamp: CompletedWorkout = {
+      ...olderLowerPush,
+      id: 'wk-bad-ts',
+      completedAt: 'not-a-valid-timestamp',
+      title: 'Lower Pull',
+    };
+
+    // Out-of-order [older, newer] and malformed entry must match clean [newer, older]
+    const ordered = computeRecoverySummary(
+      [newerUpperPush, olderLowerPush],
+      'push_pull_legs',
+      fixedNow,
+    );
+    const outOfOrderWithBadTs = computeRecoverySummary(
+      [invalidTimestamp, olderLowerPush, newerUpperPush],
+      'push_pull_legs',
+      fixedNow,
+    );
+
+    expect(outOfOrderWithBadTs.overallScore).toBe(ordered.overallScore);
+    expect(outOfOrderWithBadTs.recommendedFocus).toBe(ordered.recommendedFocus);
+    // Repeat-focus penalty applies to the true newest valid session ('Upper Push'), not 'Lower Push' or invalid entry
+    expect(outOfOrderWithBadTs.recommendedFocus).not.toBe('Upper Push');
+    for (const muscle of Object.values(outOfOrderWithBadTs.muscles)) {
+      expect(Number.isFinite(muscle.readinessPct)).toBe(true);
+      expect(muscle.readinessPct).toBe(ordered.muscles[muscle.muscleId].readinessPct);
+    }
+  });
+
+  it('persists today’s daily readiness check-in in Zustand and immediately reflects it in workout generation', () => {
+    useWorkoutStore.getState().resetDemoData();
+    const todayISO = getLocalDateISO();
+
+    expect(useWorkoutStore.getState().dailyReadinessByDate[todayISO]).toBeUndefined();
+
+    useWorkoutStore.getState().setDailyReadinessRating(1, todayISO);
+    expect(useWorkoutStore.getState().dailyReadinessByDate[todayISO]).toBe(1);
+
+    const lowSummary = computeRecoverySummary(
+      useWorkoutStore.getState().history,
+      useWorkoutStore.getState().plan.workoutFormat,
+      new Date(),
+      1,
+    );
+    const highSummary = computeRecoverySummary(
+      useWorkoutStore.getState().history,
+      useWorkoutStore.getState().plan.workoutFormat,
+      new Date(),
+      5,
+    );
+    expect(lowSummary.overallScore).toBeLessThan(highSummary.overallScore);
+
+    // Explicitly selected focus override must survive toggling the 1–5 daily check-in
+    useWorkoutStore.getState().regenerateWorkout('Lower Pull');
+    expect(useWorkoutStore.getState().activeWorkout.title).toBe('Lower Pull');
+    expect(useWorkoutStore.getState().focusOverride).toBe('Lower Pull');
+
+    useWorkoutStore.getState().setDailyReadinessRating(2, todayISO);
+    expect(useWorkoutStore.getState().activeWorkout.title).toBe('Lower Pull');
+    expect(useWorkoutStore.getState().focusOverride).toBe('Lower Pull');
+
+    // Pre-workout check-in with `{ startSession: true }` atomically regenerates preserving focusOverride and starts session
+    expect(useWorkoutStore.getState().activeWorkout.startedAt).toBeNull();
+    useWorkoutStore.getState().setDailyReadinessRating(4, todayISO, { startSession: true });
+    expect(useWorkoutStore.getState().dailyReadinessByDate[todayISO]).toBe(4);
+    expect(useWorkoutStore.getState().activeWorkout.title).toBe('Lower Pull');
+    expect(useWorkoutStore.getState().focusOverride).toBe('Lower Pull');
+    expect(useWorkoutStore.getState().activeWorkout.startedAt).not.toBeNull();
+
+    // Mid-session override preserves logged sets and active workout ID without regenerating
+    const activeBefore = useWorkoutStore.getState().activeWorkout;
+    const firstEx = activeBefore.exercises[0];
+    useWorkoutStore.getState().logSet(firstEx.instanceId, 1, firstEx.targetReps, firstEx.targetWeightLb);
+    const startedWorkoutId = useWorkoutStore.getState().activeWorkout.id;
+
+    useWorkoutStore.getState().setDailyReadinessRating(5, todayISO);
+    expect(useWorkoutStore.getState().dailyReadinessByDate[todayISO]).toBe(5);
+    expect(useWorkoutStore.getState().activeWorkout.id).toBe(startedWorkoutId);
+    expect(
+      useWorkoutStore
+        .getState()
+        .activeWorkout.exercises.find((e) => e.instanceId === firstEx.instanceId)
+        ?.sets[0].completed,
+    ).toBe(true);
+  });
+});
+
+describe('Rolling 7-Day Hard-Set MRV Guard & Systemic Fatigue Bleed', () => {
+  const fixedNow = new Date('2026-12-29T18:00:00.000Z');
+
+  function makeSession(
+    id: string,
+    hoursAgo: number,
+    title: CompletedWorkout['title'],
+    exercises: CompletedWorkout['exercises'],
+  ): CompletedWorkout {
+    const completedAt = new Date(fixedNow.getTime() - hoursAgo * 60 * 60 * 1000).toISOString();
+    return {
+      id,
+      sourceWorkoutId: id,
+      title,
+      completedAt,
+      dateISO: completedAt.slice(0, 10),
+      durationMinutes: 50,
+      totalVolumeLb: 6000,
+      exerciseCount: exercises.length,
+      locationId: 'gym',
+      averageEffort: 8,
+      exercises,
+    };
+  }
+
+  it('ignores sets below RPE 7 and >168h old, and applies bounded MRV penalty above 7-day threshold', () => {
+    // 24 sets of barbell_curl at RPE 6 within 168h must count 0 hard sets and 0 volume penalty
+    const easyHistory: CompletedWorkout[] = [
+      makeSession('wk-easy-1', 130, 'Upper Pull', [
+        {
+          exerciseId: 'barbell_curl',
+          name: 'Barbell Biceps Curl',
+          trackingType: 'weight_reps',
+          setsCompleted: 12,
+          totalReps: 120,
+          topWeightLb: 55,
+          volumeLb: 6600,
+          effortRating: 6,
+        },
+      ]),
+      makeSession('wk-easy-2', 140, 'Upper Pull', [
+        {
+          exerciseId: 'barbell_curl',
+          name: 'Barbell Biceps Curl',
+          trackingType: 'weight_reps',
+          setsCompleted: 12,
+          totalReps: 120,
+          topWeightLb: 55,
+          volumeLb: 6600,
+          effortRating: null,
+        },
+      ]),
+      // Hard sets older than 168h (175h ago) must also be excluded
+      makeSession('wk-expired', 175, 'Upper Pull', [
+        {
+          exerciseId: 'barbell_curl',
+          name: 'Barbell Biceps Curl',
+          trackingType: 'weight_reps',
+          setsCompleted: 20,
+          totalReps: 200,
+          topWeightLb: 65,
+          volumeLb: 13000,
+          effortRating: 9,
+        },
+      ]),
+      // Malformed timestamp with high RPE must be excluded by Number.isFinite(completedMs)
+      {
+        ...makeSession('wk-bad-ts-hard', 10, 'Upper Pull', [
+          {
+            exerciseId: 'barbell_curl',
+            name: 'Barbell Biceps Curl',
+            trackingType: 'weight_reps',
+            setsCompleted: 20,
+            totalReps: 200,
+            topWeightLb: 65,
+            volumeLb: 13000,
+            effortRating: 9,
+          },
+        ]),
+        completedAt: 'invalid-date',
+      },
+    ];
+
+    const easySummary = computeRecoverySummary(easyHistory, 'full_body', fixedNow);
+    expect(easySummary.muscles.biceps.hardSets7d).toBe(0);
+    expect(easySummary.muscles.biceps.volumePenaltyPct).toBe(0);
+    expect(easySummary.muscles.biceps.readinessPct).toBe(100);
+
+    // 20 hard sets at RPE 7 between 130h and 150h ago (beyond 120h acute decay, inside 168h rolling window)
+    // Primary biceps gets 20.0 hard sets; secondary forearms gets 20 * 0.42 = 8.4 hard sets
+    const highVolumeHistory: CompletedWorkout[] = [
+      makeSession('wk-vol-1', 130, 'Upper Pull', [
+        {
+          exerciseId: 'barbell_curl',
+          name: 'Barbell Biceps Curl',
+          trackingType: 'weight_reps',
+          setsCompleted: 10,
+          totalReps: 100,
+          topWeightLb: 65,
+          volumeLb: 6500,
+          effortRating: 7,
+        },
+      ]),
+      makeSession('wk-vol-2', 150, 'Upper Pull', [
+        {
+          exerciseId: 'barbell_curl',
+          name: 'Barbell Biceps Curl',
+          trackingType: 'weight_reps',
+          setsCompleted: 10,
+          totalReps: 100,
+          topWeightLb: 65,
+          volumeLb: 6500,
+          effortRating: 7,
+        },
+      ]),
+    ];
+
+    const highVolSummary = computeRecoverySummary(highVolumeHistory, 'full_body', fixedNow);
+    expect(highVolSummary.muscles.biceps.hardSets7d).toBe(20);
+    expect(highVolSummary.muscles.forearms.hardSets7d).toBe(8.4);
+    expect(highVolSummary.muscles.biceps.volumePenaltyPct).toBeGreaterThan(0);
+    expect(highVolSummary.muscles.biceps.volumePenaltyPct).toBeLessThanOrEqual(
+      MAX_WEEKLY_VOLUME_PENALTY,
+    );
+    expect(highVolSummary.muscles.biceps.readinessPct).toBe(
+      100 - highVolSummary.muscles.biceps.volumePenaltyPct,
+    );
+    // Secondary forearms (8.4 sets <= 16 threshold) takes no volume penalty
+    expect(highVolSummary.muscles.forearms.volumePenaltyPct).toBe(0);
+    expect(highVolSummary.muscles.forearms.readinessPct).toBe(100);
+
+    // Custom threshold override works cleanly
+    const relaxedSummary = computeRecoverySummary(highVolumeHistory, 'full_body', fixedNow, 3, {
+      hardSetThreshold: WEEKLY_HARD_SET_SOFT_THRESHOLD + 10,
+    });
+    expect(relaxedSummary.muscles.biceps.volumePenaltyPct).toBe(0);
+    expect(relaxedSummary.muscles.biceps.readinessPct).toBe(100);
+  });
+
+  it('fires systemic fatigue bleed only for compound lifts at RPE >= 8', () => {
+    // 1. Isolation lift at RPE 10 -> ZERO systemic bleed on unrelated muscles
+    const isolationRpe10 = computeRecoverySummary(
+      [
+        makeSession('wk-iso', 6, 'Upper Push', [
+          {
+            exerciseId: 'cable_triceps_pushdown',
+            name: 'Cable Triceps Pushdown',
+            trackingType: 'weight_reps',
+            setsCompleted: 5,
+            totalReps: 50,
+            topWeightLb: 70,
+            volumeLb: 3500,
+            effortRating: 10,
+          },
+        ]),
+      ],
+      'full_body',
+      fixedNow,
+    );
+    expect(isolationRpe10.systemicFatiguePct).toBe(0);
+    expect(isolationRpe10.muscles.calves.readinessPct).toBe(100);
+
+    // 2. Compound lift at RPE 7 -> ZERO systemic bleed
+    const compoundRpe7 = computeRecoverySummary(
+      [
+        makeSession('wk-comp-7', 6, 'Lower Pull', [
+          {
+            exerciseId: 'barbell_deadlift',
+            name: 'Deadlift',
+            trackingType: 'weight_reps',
+            setsCompleted: 5,
+            totalReps: 25,
+            topWeightLb: 275,
+            volumeLb: 6875,
+            effortRating: 7,
+          },
+        ]),
+      ],
+      'full_body',
+      fixedNow,
+    );
+    expect(compoundRpe7.systemicFatiguePct).toBe(0);
+    expect(compoundRpe7.muscles.biceps.readinessPct).toBe(100);
+    expect(compoundRpe7.muscles.calves.readinessPct).toBe(100);
+
+    // 3. Compound lift at RPE 9 -> applies small systemic bleed across all muscles (even non-primary calves/biceps)
+    const compoundRpe9 = computeRecoverySummary(
+      [
+        makeSession('wk-comp-9', 6, 'Lower Pull', [
+          {
+            exerciseId: 'barbell_deadlift',
+            name: 'Deadlift',
+            trackingType: 'weight_reps',
+            setsCompleted: 5,
+            totalReps: 25,
+            topWeightLb: 315,
+            volumeLb: 7875,
+            effortRating: 9,
+          },
+        ]),
+      ],
+      'full_body',
+      fixedNow,
+    );
+    expect(compoundRpe9.systemicFatiguePct).toBeGreaterThan(0);
+    expect(compoundRpe9.muscles.biceps.readinessPct).toBeLessThan(100);
+    expect(compoundRpe9.muscles.calves.readinessPct).toBeLessThan(100);
+    // Untrained muscles still report "Not recently trained" despite systemic tempering
+    expect(compoundRpe9.muscles.biceps.lastTrainedLabel).toBe('Not recently trained');
+  });
+
+  it('clamps combined acute, systemic, MRV, and check-in adjustments to [12, 100] without mutating input history', () => {
+    const older = makeSession('wk-extreme-1', 48, 'Lower Pull', [
+      {
+        exerciseId: 'barbell_deadlift',
+        name: 'Deadlift',
+        trackingType: 'weight_reps',
+        setsCompleted: 12,
+        totalReps: 60,
+        topWeightLb: 315,
+        volumeLb: 18900,
+        effortRating: 10,
+      },
+    ]);
+    const newer = makeSession('wk-extreme-2', 2, 'Lower Pull', [
+      {
+        exerciseId: 'barbell_deadlift',
+        name: 'Deadlift',
+        trackingType: 'weight_reps',
+        setsCompleted: 12,
+        totalReps: 60,
+        topWeightLb: 315,
+        volumeLb: 18900,
+        effortRating: 10,
+      },
+    ]);
+
+    const inputHistory = [older, newer];
+    const extremeLow = computeRecoverySummary(inputHistory, 'full_body', fixedNow, 1);
+    const extremeHigh = computeRecoverySummary([], 'full_body', fixedNow, 5);
+
+    // Input array order must never be mutated
+    expect(inputHistory[0].id).toBe('wk-extreme-1');
+    expect(inputHistory[1].id).toBe('wk-extreme-2');
+
+    for (const m of Object.values(extremeLow.muscles)) {
+      expect(m.readinessPct).toBeGreaterThanOrEqual(12);
+      expect(m.readinessPct).toBeLessThanOrEqual(100);
+    }
+    expect(extremeLow.muscles.hamstrings.readinessPct).toBe(12);
+    expect(extremeLow.muscles.hamstrings.volumePenaltyPct).toBe(MAX_WEEKLY_VOLUME_PENALTY);
+
+    for (const m of Object.values(extremeHigh.muscles)) {
+      expect(m.readinessPct).toBeGreaterThanOrEqual(12);
+      expect(m.readinessPct).toBeLessThanOrEqual(100);
+    }
+    expect(extremeHigh.muscles.chest.readinessPct).toBe(100);
+  });
+});
+
+describe('Workout Generator Hardening (Ranking, Format, Equipment & Capped Progressions)', () => {
+  const fixedNow = new Date('2026-12-29T18:00:00.000Z');
+
+  it('orders candidates and remaining slots by readiness score descending with deterministic IDs', () => {
+    // Heavily fatigue hamstrings/glutes/lower_back while leaving quads & upper body rested
+    const baseRecovery = computeRecoverySummary([], 'push_pull_legs', fixedNow);
+    const customRecovery = {
+      ...baseRecovery,
+      muscles: {
+        ...baseRecovery.muscles,
+        chest: { ...baseRecovery.muscles.chest, readinessPct: 98 },
+        triceps: { ...baseRecovery.muscles.triceps, readinessPct: 20 },
+        front_delts: { ...baseRecovery.muscles.front_delts, readinessPct: 95 },
+        biceps: { ...baseRecovery.muscles.biceps, readinessPct: 95 },
+        rear_delts: { ...baseRecovery.muscles.rear_delts, readinessPct: 25 },
+        upper_back: { ...baseRecovery.muscles.upper_back, readinessPct: 25 },
+        calves: { ...baseRecovery.muscles.calves, readinessPct: 100 },
+        quads: { ...baseRecovery.muscles.quads, readinessPct: 92 },
+        hamstrings: { ...baseRecovery.muscles.hamstrings, readinessPct: 18 },
+      },
+    };
+
+    const plan: PlanSettings = {
+      ...DEFAULT_PLAN_SETTINGS,
+      activeLocation: 'hotel',
+      durationMinutes: 90, // 8 exercises -> triggers both pattern candidates AND remaining fallback sorting
+      workoutFormat: 'push_pull_legs',
+      locationEquipment: {
+        ...DEFAULT_PLAN_SETTINGS.locationEquipment,
+        hotel: ['dumbbells', 'bench', 'cable'],
+      },
+    };
+
+    const runA = generateAdaptiveWorkout({
+      plan,
+      recovery: customRecovery,
+      progressions: {},
+      overrideFocus: 'Upper Pull',
+      now: fixedNow,
+    });
+    const runB = generateAdaptiveWorkout({
+      plan,
+      recovery: customRecovery,
+      progressions: {},
+      overrideFocus: 'Upper Pull',
+      now: fixedNow,
+    });
+
+    // Deterministic ordering and deterministic instanceIds when `now` is fixed
+    expect(runA.exercises.map((e) => e.instanceId)).toEqual(
+      runB.exercises.map((e) => e.instanceId),
+    );
+
+    // Within isolation_pull candidates (cable_face_pull [rear_delts 25, upper_back 25] vs db_hammer_curl [biceps 95, forearms 100]),
+    // db_hammer_curl MUST beat cable_face_pull on readiness
+    const pullIsolationIds = runA.exercises
+      .filter((e) => EXERCISE_MAP[e.exerciseId]?.pattern === 'isolation_pull')
+      .map((e) => e.exerciseId);
+    expect(pullIsolationIds[0]).toBe('db_hammer_curl');
+
+    // In remaining fill slots (non-warmup exercises outside Upper Pull blueprint), high-readiness chest/quads/calves
+    // must appear ahead of fatigued hamstrings (18%)
+    const chosenIds = runA.exercises.map((e) => e.exerciseId);
+    const dbRdlIdx = chosenIds.indexOf('db_rdl');
+    const inclinePressIdx = chosenIds.indexOf('db_incline_press');
+    if (dbRdlIdx !== -1 && inclinePressIdx !== -1) {
+      expect(inclinePressIdx).toBeLessThan(dbRdlIdx);
+    }
+  });
+
+  it('honors workoutFormat full_body when overallScore >= 68, falls back when < 68, and respects overrideFocus', () => {
+    const plan: PlanSettings = {
+      ...DEFAULT_PLAN_SETTINGS,
+      workoutFormat: 'full_body',
+    };
+
+    // High overall readiness (>= 68) with one fatigued muscle -> selects 'Full Body' with clear recovery reason
+    const freshRecovery = computeRecoverySummary([], 'full_body', fixedNow);
+    const partialFatigueRecovery = {
+      ...freshRecovery,
+      overallScore: 84,
+      recommendedFocus: 'Upper Push' as const,
+      fatiguedMuscles: [
+        { ...freshRecovery.muscles.hamstrings, readinessPct: 38, tier: 'recovering' as const },
+      ],
+    };
+
+    const fullBodyWorkout = generateAdaptiveWorkout({
+      plan,
+      recovery: partialFatigueRecovery,
+      progressions: {},
+      now: fixedNow,
+    });
+    expect(fullBodyWorkout.title).toBe('Full Body');
+    expect(fullBodyWorkout.adaptationReason.toLowerCase()).toContain('hamstrings');
+
+    // Low overall readiness (< 68) -> falls back to recovery.recommendedFocus
+    const fatiguedRecovery = {
+      ...freshRecovery,
+      overallScore: 55,
+      recommendedFocus: 'Lower Push' as const,
+    };
+    const fallbackWorkout = generateAdaptiveWorkout({
+      plan,
+      recovery: fatiguedRecovery,
+      progressions: {},
+      now: fixedNow,
+    });
+    expect(fallbackWorkout.title).toBe('Lower Push');
+
+    // Explicit overrideFocus always wins
+    const overridden = generateAdaptiveWorkout({
+      plan,
+      recovery: partialFatigueRecovery,
+      progressions: {},
+      overrideFocus: 'Upper Pull',
+      now: fixedNow,
+    });
+    expect(overridden.title).toBe('Upper Pull');
+  });
+
+  it('detects usesGear accurately for multi-equipment arrays even when bodyweight appears first', () => {
+    const recovery = computeRecoverySummary([], 'full_body', fixedNow);
+    const baseEx = EXERCISE_MAP['tempo_pushups'];
+    const pureBodyweight = { ...baseEx, id: 'test_bw', requiredEquipment: ['bodyweight' as const] };
+    const multiGear = {
+      ...baseEx,
+      id: 'test_bw_plus_gear',
+      requiredEquipment: ['bodyweight' as const, 'pullup_bar' as const],
+    };
+
+    const bwScore = scoreExerciseCandidate(pureBodyweight, recovery, ['pullup_bar'], false, 0);
+    const gearScore = scoreExerciseCandidate(multiGear, recovery, ['pullup_bar'], false, 0);
+    expect(gearScore - bwScore).toBe(18);
+  });
+
+  it('preserves both locationCapNote and prior progression note, and never caps barbell from plates_lb', () => {
+    const recovery = computeRecoverySummary([], 'full_body', fixedNow);
+    const homeDumbbellInventory: LocationInventoryAssignment[] = [
+      {
+        id: makeAssignmentId('home', 'standard', 'dumbbells'),
+        locationId: 'home',
+        equipmentType: 'standard',
+        equipmentId: 'dumbbells',
+        resistanceConfig: {
+          kind: 'weights_lb',
+          weightsLb: [5, 10, 15, 20, 25, 30, 35],
+          minWeightLb: 5,
+          maxWeightLb: 35,
+        },
+        assignedAt: fixedNow.toISOString(),
+        updatedAt: fixedNow.toISOString(),
+      },
+      {
+        id: makeAssignmentId('home', 'standard', 'bench'),
+        locationId: 'home',
+        equipmentType: 'standard',
+        equipmentId: 'bench',
+        assignedAt: fixedNow.toISOString(),
+        updatedAt: fixedNow.toISOString(),
+      },
+    ];
+
+    const barbellPlatesInventory: LocationInventoryAssignment[] = [
+      {
+        id: makeAssignmentId('home', 'standard', 'barbell'),
+        locationId: 'home',
+        equipmentType: 'standard',
+        equipmentId: 'barbell',
+        assignedAt: fixedNow.toISOString(),
+        updatedAt: fixedNow.toISOString(),
+      },
+      {
+        id: makeAssignmentId('home', 'standard', 'plates'),
+        locationId: 'home',
+        equipmentType: 'standard',
+        equipmentId: 'plates',
+        resistanceConfig: {
+          kind: 'plates_lb',
+          weightsLb: [2.5, 5, 10, 25, 35, 45],
+        },
+        assignedAt: fixedNow.toISOString(),
+        updatedAt: fixedNow.toISOString(),
+      },
+    ];
+
+    const plan: PlanSettings = {
+      ...DEFAULT_PLAN_SETTINGS,
+      activeLocation: 'home',
+      workoutFormat: 'push_pull_legs',
+    };
+
+    const progressions = {
+      db_incline_press: {
+        exerciseId: 'db_incline_press',
+        recommendedWeightLb: 75,
+        recommendedReps: 8,
+        lastEffort: 7,
+        lastPerformedAt: fixedNow.toISOString(),
+        lastNote: 'Effort 7/10 in sweet spot — nudged next target by +5 lb.',
+      },
+      barbell_deadlift: {
+        exerciseId: 'barbell_deadlift',
+        recommendedWeightLb: 265,
+        recommendedReps: 6,
+        lastEffort: 7,
+        lastPerformedAt: fixedNow.toISOString(),
+        lastNote: 'Strong lockouts.',
+      },
+    };
+
+    const pushWorkout = generateAdaptiveWorkout({
+      plan,
+      recovery,
+      progressions,
+      locationInventory: homeDumbbellInventory,
+      overrideFocus: 'Upper Push',
+      now: fixedNow,
+    });
+
+    const dbPress = pushWorkout.exercises.find((e) => e.exerciseId === 'db_incline_press');
+    expect(dbPress).toBeDefined();
+    expect(dbPress?.targetWeightLb).toBe(35);
+    expect(dbPress?.locationCapLb).toBe(35);
+    expect(dbPress?.adaptationNote).toContain('Capped to 35 lb based on Home inventory.');
+    expect(dbPress?.adaptationNote).toContain(
+      'Effort 7/10 in sweet spot — nudged next target by +5 lb.',
+    );
+
+    // Barbell lift with plates_lb (max single plate 45 lb) MUST NOT be capped to 45 lb
+    const pullWorkout = generateAdaptiveWorkout({
+      plan,
+      recovery,
+      progressions,
+      locationInventory: barbellPlatesInventory,
+      overrideFocus: 'Lower Pull',
+      now: fixedNow,
+    });
+    const deadliftEx = pullWorkout.exercises.find((e) => e.exerciseId === 'barbell_deadlift');
+    expect(deadliftEx).toBeDefined();
+    expect(deadliftEx?.targetWeightLb).toBe(265);
+    expect(deadliftEx?.locationCapLb).toBeUndefined();
+  });
+
+  it('prevents a hotel/home location-capped session from overwriting a higher gym progression baseline', () => {
+    useWorkoutStore.getState().resetDemoData();
+
+    // Establish an 80 lb gym progression for db_floor_press
+    useWorkoutStore.setState((state) => ({
+      progressions: {
+        ...state.progressions,
+        db_floor_press: {
+          exerciseId: 'db_floor_press',
+          recommendedWeightLb: 80,
+          recommendedReps: 8,
+          lastEffort: 7,
+          lastPerformedAt: fixedNow.toISOString(),
+          lastNote: 'Gym baseline 80 lb.',
+        },
+      },
+    }));
+
+    // Cap Home dumbbells at 35 lb and switch to Home
+    const homeDbId = makeAssignmentId('home', 'standard', 'dumbbells');
+    useWorkoutStore.getState().updateAssignmentConfig(homeDbId, '', {
+      kind: 'weights_lb',
+      weightsLb: [5, 10, 15, 20, 25, 30, 35],
+      minWeightLb: 5,
+      maxWeightLb: 35,
+    });
+    useWorkoutStore.getState().setActiveLocation('home');
+    useWorkoutStore.getState().regenerateWorkout('Upper Push');
+
+    const cappedEx = useWorkoutStore
+      .getState()
+      .activeWorkout.exercises.find((e) => e.exerciseId === 'db_floor_press');
+    expect(cappedEx).toBeDefined();
+    expect(cappedEx?.targetWeightLb).toBe(35);
+    expect(cappedEx?.locationCapLb).toBe(35);
+
+    // Log sets at the 35 lb Home cap and submit effort 7
+    for (const s of cappedEx!.sets) {
+      useWorkoutStore.getState().logSet(cappedEx!.instanceId, s.setNumber, 8, 35);
+    }
+    useWorkoutStore.getState().submitExerciseEffort(cappedEx!.instanceId, 7);
+
+    // Uncapped 80 lb gym baseline MUST be preserved — never downgraded to 40 lb!
+    expect(useWorkoutStore.getState().progressions['db_floor_press']?.recommendedWeightLb).toBe(
+      80,
+    );
+    expect(useWorkoutStore.getState().progressions['db_floor_press']?.lastNote).toContain(
+      'preserved your 80 lb target',
+    );
+  });
+});
+
+describe('Stage 3 Sync Audit — 168h Window, locationCapLb & focusOverride Serialization', () => {
+  const fixedNow = new Date('2026-12-29T18:00:00.000Z');
+
+  it('round-trips 120h–168h workouts through Firestore mappers and keeps them in hardSets7d / volumePenaltyPct', () => {
+    const cutoffISO = getRecoveryWindowCutoffISO(fixedNow);
+    const completed145hAgo = new Date(fixedNow.getTime() - 145 * 60 * 60 * 1000);
+    const completed150hAgo = new Date(fixedNow.getTime() - 150 * 60 * 60 * 1000);
+
+    // 1. Verify 145h & 150h sessions sit inside the 168h+1h Firestore query window
+    expect(completed145hAgo.toISOString() >= cutoffISO).toBe(true);
+    expect(completed150hAgo.toISOString() >= cutoffISO).toBe(true);
+
+    const w1: CompletedWorkout = {
+      id: 'wk-145h',
+      sourceWorkoutId: 'wk-145h',
+      title: 'Upper Pull',
+      completedAt: completed145hAgo.toISOString(),
+      dateISO: completed145hAgo.toISOString().slice(0, 10),
+      durationMinutes: 45,
+      totalVolumeLb: 6500,
+      exerciseCount: 1,
+      locationId: 'gym',
+      averageEffort: 8,
+      exercises: [
+        {
+          exerciseId: 'barbell_curl',
+          name: 'Barbell Biceps Curl',
+          trackingType: 'weight_reps',
+          setsCompleted: 10,
+          totalReps: 100,
+          topWeightLb: 65,
+          volumeLb: 6500,
+          effortRating: 8,
+        },
+      ],
+    };
+
+    const w2: CompletedWorkout = {
+      ...w1,
+      id: 'wk-150h',
+      sourceWorkoutId: 'wk-150h',
+      completedAt: completed150hAgo.toISOString(),
+      dateISO: completed150hAgo.toISOString().slice(0, 10),
+    };
+
+    // Round-trip via ISO string AND Firestore Timestamp-like `{ toDate }` object
+    const doc1 = completedWorkoutToFirestore(w1);
+    const hydrated1 = completedWorkoutFromFirestore('wk-145h', doc1);
+    const doc2 = {
+      ...completedWorkoutToFirestore(w2),
+      completedAt: { toDate: () => completed150hAgo },
+    };
+    const hydrated2 = completedWorkoutFromFirestore('wk-150h', doc2);
+
+    // Malformed timestamp must not fabricate a fake "now" timestamp or NaN dateISO
+    const malformed = completedWorkoutFromFirestore('wk-bad', {
+      ...doc1,
+      id: 'wk-bad',
+      sourceWorkoutId: 'wk-bad',
+      completedAt: 'not-a-date',
+      dateISO: undefined,
+    });
+    expect(malformed.completedAt).toBe('');
+    expect(malformed.dateISO).not.toContain('NaN');
+    expect(normalizeTimestampISO('2026-12-23T12:00:00-05:00')).toBe('2026-12-23T17:00:00.000Z');
+    expect(normalizeTimestampISO('bad-input', 'FALLBACK')).toBe('FALLBACK');
+
+    // Feed round-tripped sessions (plus malformed doc) into recovery engine
+    const summary = computeRecoverySummary(
+      [hydrated1, hydrated2, malformed],
+      'full_body',
+      fixedNow,
+    );
+    expect(summary.muscles.biceps.hardSets7d).toBe(20);
+    expect(summary.muscles.biceps.volumePenaltyPct).toBeGreaterThan(0);
+    expect(summary.muscles.biceps.readinessPct).toBe(
+      100 - summary.muscles.biceps.volumePenaltyPct,
+    );
+  });
+
+  it('round-trips locationCapLb through Firestore mappers and preserves genuine PRs while blocking downgrades', () => {
+    const recovery = computeRecoverySummary([], 'full_body', fixedNow);
+    const homeInv: LocationInventoryAssignment[] = [
+      {
+        id: makeAssignmentId('home', 'standard', 'dumbbells'),
+        locationId: 'home',
+        equipmentType: 'standard',
+        equipmentId: 'dumbbells',
+        resistanceConfig: {
+          kind: 'weights_lb',
+          weightsLb: [5, 10, 20, 30, 40, 50],
+          minWeightLb: 5,
+          maxWeightLb: 50,
+        },
+        assignedAt: fixedNow.toISOString(),
+        updatedAt: fixedNow.toISOString(),
+      },
+    ];
+    const plan: PlanSettings = {
+      ...DEFAULT_PLAN_SETTINGS,
+      activeLocation: 'home',
+      workoutFormat: 'push_pull_legs',
+    };
+    const workout = generateAdaptiveWorkout({
+      plan,
+      recovery,
+      progressions: {
+        db_floor_press: {
+          exerciseId: 'db_floor_press',
+          recommendedWeightLb: 55,
+          recommendedReps: 8,
+          lastEffort: 7,
+          lastPerformedAt: fixedNow.toISOString(),
+          lastNote: 'Gym 55 lb baseline.',
+        },
+      },
+      locationInventory: homeInv,
+      overrideFocus: 'Upper Push',
+      now: fixedNow,
+    });
+
+    // Serialize -> Deserialize round-trip keeps locationCapLb intact and strips undefined on uncapped lifts
+    const serialized = activeWorkoutToFirestore(workout);
+    const deserialized = activeWorkoutFromFirestore(serialized);
+    const capped = deserialized.exercises.find((e) => e.exerciseId === 'db_floor_press');
+    expect(capped?.locationCapLb).toBe(50);
+    expect(capped?.targetWeightLb).toBe(50);
+
+    // Reconciliation guard rejects older remote snapshots and pending local writes
+    expect(
+      shouldAcceptRemoteUpdate({
+        localUpdatedAt: '2026-12-29T18:05:00.000Z',
+        remoteUpdatedAt: '2026-12-29T18:00:00.000Z',
+        hasPendingLocalWrites: false,
+      }),
+    ).toBe(false);
+
+    // Genuine PR gain while still <= locationCapLb (50 lb at RPE 4 -> +10 lb = 60 lb >= 55 lb baseline)
+    // MUST NOT be blocked by the downgrade guard
+    useWorkoutStore.getState().resetDemoData();
+    useWorkoutStore.setState((state) => ({
+      activeWorkout: deserialized,
+      progressions: {
+        ...state.progressions,
+        db_floor_press: {
+          exerciseId: 'db_floor_press',
+          recommendedWeightLb: 55,
+          recommendedReps: 8,
+          lastEffort: 7,
+          lastPerformedAt: fixedNow.toISOString(),
+          lastNote: 'Gym 55 lb baseline.',
+        },
+      },
+    }));
+
+    for (const s of capped!.sets) {
+      useWorkoutStore.getState().logSet(capped!.instanceId, s.setNumber, 8, 50);
+    }
+    useWorkoutStore.getState().submitExerciseEffort(capped!.instanceId, 4);
+    expect(useWorkoutStore.getState().progressions['db_floor_press']?.recommendedWeightLb).toBe(
+      60,
+    );
+  });
+
+  it('clears focusOverride cleanly across account switches, workout format changes, and resetDemoData', () => {
+    useWorkoutStore.getState().resetDemoData();
+    useWorkoutStore.getState().regenerateWorkout('Lower Pull');
+    expect(useWorkoutStore.getState().focusOverride).toBe('Lower Pull');
+
+    // Switching into a cloud account must not leak guest focusOverride
+    useWorkoutStore.getState().connectCloudAccount('uid-alice');
+    expect(useWorkoutStore.getState().focusOverride).toBeNull();
+
+    // Setting override inside Alice must not leak to Bob
+    useWorkoutStore.getState().regenerateWorkout('Upper Push');
+    expect(useWorkoutStore.getState().focusOverride).toBe('Upper Push');
+
+    useWorkoutStore.getState().connectCloudAccount('uid-bob');
+    expect(useWorkoutStore.getState().focusOverride).toBeNull();
+
+    // Changing workoutFormat clears any active focusOverride
+    useWorkoutStore.getState().regenerateWorkout('Lower Push');
+    expect(useWorkoutStore.getState().focusOverride).toBe('Lower Push');
+    useWorkoutStore.getState().updatePlan({ workoutFormat: 'full_body' });
+    expect(useWorkoutStore.getState().focusOverride).toBeNull();
+
+    // Signing out clears cloud account state and resetDemoData clears focusOverride
+    useWorkoutStore.getState().disconnectCloudAccount();
+    useWorkoutStore.getState().resetDemoData();
+    expect(useWorkoutStore.getState().focusOverride).toBeNull();
   });
 });
 

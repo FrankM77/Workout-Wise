@@ -32,18 +32,31 @@ export function stripUndefined<T>(value: T): T {
 }
 
 /**
- * Normalizes Firestore Timestamp-like objects, Date instances, or ISO strings into an ISO string.
+ * Normalizes Firestore Timestamp-like objects, Date instances, or ISO strings into a canonical UTC ISO string.
+ * Rejects malformed strings or invalid Dates by returning `fallbackISO` instead of propagating NaN/RangeError.
  */
 export function normalizeTimestampISO(value: unknown, fallbackISO: string = new Date().toISOString()): string {
-  if (typeof value === 'string' && value.length > 0) return value;
-  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString();
+  if (typeof value === 'string' && value.length > 0) {
+    const parsedMs = new Date(value).getTime();
+    if (Number.isFinite(parsedMs)) {
+      return new Date(parsedMs).toISOString();
+    }
+    return fallbackISO;
+  }
+  if (value instanceof Date && Number.isFinite(value.getTime())) {
+    return value.toISOString();
+  }
   if (
     value !== null &&
     typeof value === 'object' &&
     'toDate' in value &&
     typeof (value as { toDate: () => Date }).toDate === 'function'
   ) {
-    return (value as { toDate: () => Date }).toDate().toISOString();
+    const dateVal = (value as { toDate: () => Date }).toDate();
+    if (dateVal instanceof Date && Number.isFinite(dateVal.getTime())) {
+      return dateVal.toISOString();
+    }
+    return fallbackISO;
   }
   return fallbackISO;
 }
@@ -175,13 +188,19 @@ export function completedWorkoutFromFirestore(
       : undefined,
   }));
 
-  const completedAt = normalizeTimestampISO(data.completedAt);
+  const completedAt = normalizeTimestampISO(data.completedAt, '');
+  const completedMs = completedAt ? new Date(completedAt).getTime() : Number.NaN;
   return {
     id: typeof data.id === 'string' ? data.id : docId,
     sourceWorkoutId: typeof data.sourceWorkoutId === 'string' ? data.sourceWorkoutId : docId,
     title: data.title as CompletedWorkout['title'],
     completedAt,
-    dateISO: typeof data.dateISO === 'string' ? data.dateISO : getLocalDateISO(new Date(completedAt)),
+    dateISO:
+      typeof data.dateISO === 'string'
+        ? data.dateISO
+        : Number.isFinite(completedMs)
+          ? getLocalDateISO(new Date(completedMs))
+          : getLocalDateISO(),
     durationMinutes: Number(data.durationMinutes) || 0,
     totalVolumeLb: Number(data.totalVolumeLb) || 0,
     exerciseCount: Number(data.exerciseCount) || exercises.length,

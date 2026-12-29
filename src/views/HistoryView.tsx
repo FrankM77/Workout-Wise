@@ -23,7 +23,7 @@ export function HistoryView() {
       {/* This Week Summary + Progress Bar */}
       <section
         aria-label="Weekly goal progress"
-        className="rounded-[24px] bg-surface border border-white/[0.06] p-5 sm:p-6 shadow-card"
+        className="rounded-card bg-surface border border-subtle p-5 sm:p-6 shadow-card"
       >
         <div className="flex items-start justify-between gap-4">
           <div>

@@ -2,19 +2,88 @@ import { EXERCISE_MAP } from '@/data/exercises';
 import { MUSCLE_META } from '@/data/metadata';
 import type {
   CompletedWorkout,
+  DailyReadinessRating,
   MuscleGroupId,
   MuscleReadinessItem,
   ReadinessTier,
+  RecoveryEngineOptions,
   RecoverySummary,
   SessionFocus,
   WorkoutFormat,
 } from '@/models/types';
 
+/** Acute local & systemic fatigue exponential decay window (5 days). */
+export const ACUTE_FATIGUE_LOOKBACK_HOURS = 120;
+
+/** Rolling hard-set accumulation window (7 days / 168 hours). */
+export const ROLLING_VOLUME_WINDOW_HOURS = 168;
+
 /**
- * Single source of truth for the recovery engine lookback horizon (5 days).
- * Shared with Firestore workout queries so recovery never starves due to pagination.
+ * Single source of truth for the recovery engine's full lookback horizon (7 days).
+ * Shared with Firestore workout queries so neither acute decay nor the rolling 7-day
+ * hard-set counter starves due to pagination.
  */
-export const RECOVERY_LOOKBACK_HOURS = 120;
+export const RECOVERY_LOOKBACK_HOURS = Math.max(
+  ACUTE_FATIGUE_LOOKBACK_HOURS,
+  ROLLING_VOLUME_WINDOW_HOURS,
+);
+
+/** Minimum effort rating (0–10 scale) for a completed set to count as a hard set. */
+export const HARD_SET_MIN_EFFORT = 7;
+
+/** Default rolling 7-day fractional hard-set soft threshold (MRV guard). */
+export const WEEKLY_HARD_SET_SOFT_THRESHOLD = 16;
+
+/** Readiness penalty per fractional hard set above the 7-day threshold, capped cleanly. */
+export const WEEKLY_VOLUME_PENALTY_PER_SET = 3.5;
+export const MAX_WEEKLY_VOLUME_PENALTY = 25;
+
+/** Systemic fatigue bleed parameters for heavy compound lifts (isCompound && RPE >= 8). */
+export const SYSTEMIC_BLEED_MIN_EFFORT = 8;
+export const SYSTEMIC_BLEED_RATIO = 0.07;
+export const SYSTEMIC_DECAY_HOURS = 36;
+export const MAX_SYSTEMIC_FATIGUE = 22;
+
+/**
+ * Muscle-group-specific exponential fatigue decay time constants (hours).
+ * Larger / higher-damage posterior and leg muscles recover slower than smaller stabilizers.
+ */
+export const MUSCLE_DECAY_HOURS: Record<MuscleGroupId, number> = {
+  // Slower (~42–48h)
+  hamstrings: 48,
+  lower_back: 48,
+  quads: 46,
+  glutes: 44,
+  chest: 42,
+  // Moderate (~36h)
+  lats: 36,
+  upper_back: 36,
+  front_delts: 36,
+  triceps: 36,
+  // Faster (~24–30h)
+  biceps: 30,
+  rear_delts: 28,
+  core: 28,
+  forearms: 26,
+  calves: 24,
+};
+
+/**
+ * Subjective daily readiness check-in multiplicative adjustments (applied as `readiness * (1 + adj)`).
+ * Rating 3 (or omitted) is neutral (0 / 1.0x).
+ */
+export const DAILY_READINESS_ADJUSTMENT: Record<DailyReadinessRating, number> = {
+  1: -0.1,
+  2: -0.05,
+  3: 0,
+  4: 0.05,
+  5: 0.1,
+};
+
+export function formatReadinessAdjustmentPct(rating: DailyReadinessRating): string {
+  const pct = Math.round(DAILY_READINESS_ADJUSTMENT[rating] * 100);
+  return pct > 0 ? `+${pct}%` : `${pct}%`;
+}
 
 const ALL_MUSCLES: MuscleGroupId[] = [
   'chest',
@@ -83,23 +152,42 @@ function getEffectiveSets(setsCompleted: number): number {
   return clamped <= 4 ? clamped : 4 + (clamped - 4) * 0.65;
 }
 
+function getExerciseFatigueFactor(fatigueFactor?: number): number {
+  if (typeof fatigueFactor !== 'number' || !Number.isFinite(fatigueFactor)) return 1.0;
+  return Math.max(0.8, Math.min(1.3, fatigueFactor));
+}
+
+function getDailyReadinessFactor(dailyReadinessRating?: DailyReadinessRating): number {
+  if (dailyReadinessRating === undefined) return 0;
+  return DAILY_READINESS_ADJUSTMENT[dailyReadinessRating] ?? 0;
+}
+
 /**
  * Computes estimated per-muscle readiness (0-100%) strictly from completed workouts
- * in history, weighted by recency, completed sets, primary/secondary involvement,
- * and reported effort (0-10) where available.
+ * in history, weighted by muscle-specific decay, completed sets, exercise fatigue factor,
+ * primary/secondary involvement, reported effort (0-10), rolling 7-day hard-set MRV guard,
+ * systemic compound fatigue bleed, and optional daily readiness check-in (1-5).
  */
 export function computeRecoverySummary(
   history: CompletedWorkout[],
   workoutFormat: WorkoutFormat = 'full_body',
   now: Date = new Date(),
+  dailyReadinessRating?: DailyReadinessRating,
+  options?: RecoveryEngineOptions,
 ): RecoverySummary {
   const fatigueByMuscle: Record<MuscleGroupId, number> = Object.fromEntries(
+    ALL_MUSCLES.map((m) => [m, 0]),
+  ) as Record<MuscleGroupId, number>;
+
+  const weeklyHardSetsByMuscle: Record<MuscleGroupId, number> = Object.fromEntries(
     ALL_MUSCLES.map((m) => [m, 0]),
   ) as Record<MuscleGroupId, number>;
 
   const lastTrainedHours: Record<MuscleGroupId, number | null> = Object.fromEntries(
     ALL_MUSCLES.map((m) => [m, null]),
   ) as Record<MuscleGroupId, number | null>;
+
+  let systemicFatigue = 0;
 
   const applyExerciseFatigue = (
     exerciseId: string,
@@ -110,10 +198,29 @@ export function computeRecoverySummary(
     const def = EXERCISE_MAP[exerciseId];
     if (!def || setsCompleted <= 0) return;
 
-    const timeDecay = Math.exp(-hoursAgo / 36);
-    const setLoad = getEffectiveSets(setsCompleted) * 12.0 * getEffortMultiplier(effortRating);
+    // 1. Rolling 7-day (168h) fractional hard-set counter (RPE >= 7; primary 1.0, secondary 0.42)
+    if (
+      hoursAgo <= ROLLING_VOLUME_WINDOW_HOURS &&
+      effortRating !== null &&
+      effortRating >= HARD_SET_MIN_EFFORT
+    ) {
+      for (const muscle of def.primaryMuscles) {
+        weeklyHardSetsByMuscle[muscle] += setsCompleted;
+      }
+      for (const muscle of def.secondaryMuscles) {
+        weeklyHardSetsByMuscle[muscle] += setsCompleted * 0.42;
+      }
+    }
+
+    // 2. Acute local & systemic fatigue decay within the 120h acute horizon
+    if (hoursAgo > ACUTE_FATIGUE_LOOKBACK_HOURS) return;
+
+    const fatigueFactor = getExerciseFatigueFactor(def.fatigueFactor);
+    const setLoad =
+      getEffectiveSets(setsCompleted) * 12.0 * getEffortMultiplier(effortRating) * fatigueFactor;
 
     for (const muscle of def.primaryMuscles) {
+      const timeDecay = Math.exp(-hoursAgo / MUSCLE_DECAY_HOURS[muscle]);
       fatigueByMuscle[muscle] += setLoad * timeDecay;
       if (lastTrainedHours[muscle] === null || hoursAgo < lastTrainedHours[muscle]!) {
         lastTrainedHours[muscle] = hoursAgo;
@@ -121,20 +228,35 @@ export function computeRecoverySummary(
     }
 
     for (const muscle of def.secondaryMuscles) {
+      const timeDecay = Math.exp(-hoursAgo / MUSCLE_DECAY_HOURS[muscle]);
       fatigueByMuscle[muscle] += setLoad * 0.42 * timeDecay;
       if (lastTrainedHours[muscle] === null || hoursAgo < lastTrainedHours[muscle]!) {
         lastTrainedHours[muscle] = hoursAgo;
       }
     }
+
+    // 3. Cross-body systemic fatigue bleed for heavy compound lifts (isCompound && RPE >= 8)
+    if (def.isCompound && effortRating !== null && effortRating >= SYSTEMIC_BLEED_MIN_EFFORT) {
+      const systemicDecay = Math.exp(-hoursAgo / SYSTEMIC_DECAY_HOURS);
+      systemicFatigue += setLoad * systemicDecay * SYSTEMIC_BLEED_RATIO;
+    }
   };
 
   const nowMs = now.getTime();
 
+  // Filter out malformed timestamps and sort a fresh copy newest-first (never mutating input history)
+  const sortedValidSessions = history
+    .map((session) => ({
+      session,
+      completedMs: new Date(session.completedAt).getTime(),
+    }))
+    .filter(({ completedMs }) => Number.isFinite(completedMs))
+    .sort((a, b) => b.completedMs - a.completedMs);
+
   // Only completed sessions contribute to estimated recovery
-  for (const session of history) {
-    const completedMs = new Date(session.completedAt).getTime();
+  for (const { session, completedMs } of sortedValidSessions) {
     const hoursAgo = Math.max(0.05, (nowMs - completedMs) / (1000 * 60 * 60));
-    if (hoursAgo > RECOVERY_LOOKBACK_HOURS) continue; // Fully recovered beyond lookback window
+    if (hoursAgo > RECOVERY_LOOKBACK_HOURS) continue;
 
     for (const ex of session.exercises) {
       if (ex.setsCompleted <= 0) continue;
@@ -142,12 +264,36 @@ export function computeRecoverySummary(
     }
   }
 
+  const hardSetThreshold =
+    typeof options?.hardSetThreshold === 'number' && Number.isFinite(options.hardSetThreshold)
+      ? Math.max(1, options.hardSetThreshold)
+      : WEEKLY_HARD_SET_SOFT_THRESHOLD;
+
+  const cappedSystemicFatigue = Math.min(MAX_SYSTEMIC_FATIGUE, systemicFatigue);
+  const systemicFatiguePct = Math.round(cappedSystemicFatigue * 10) / 10;
+  const readinessMultiplier = 1 + getDailyReadinessFactor(dailyReadinessRating);
   const muscles = {} as Record<MuscleGroupId, MuscleReadinessItem>;
+
   for (const muscleId of ALL_MUSCLES) {
-    const rawReadiness = Math.round(Math.max(12, Math.min(100, 100 - fatigueByMuscle[muscleId])));
+    const hardSets7d = Math.round(weeklyHardSetsByMuscle[muscleId] * 10) / 10;
+    const excessHardSets = Math.max(0, weeklyHardSetsByMuscle[muscleId] - hardSetThreshold);
+    const volumePenaltyPct = Math.min(
+      MAX_WEEKLY_VOLUME_PENALTY,
+      Math.round(excessHardSets * WEEKLY_VOLUME_PENALTY_PER_SET),
+    );
+
+    const baseReadiness = Math.max(
+      12,
+      Math.min(100, 100 - fatigueByMuscle[muscleId] - cappedSystemicFatigue - volumePenaltyPct),
+    );
+    const rawReadiness = Math.round(
+      Math.max(12, Math.min(100, baseReadiness * readinessMultiplier)),
+    );
     const { tier, label } = getReadinessTier(rawReadiness);
     const hoursUntilFull =
-      rawReadiness >= 88 ? 0 : Math.max(4, Math.round(((88 - rawReadiness) / 88) * 48));
+      rawReadiness >= 88
+        ? 0
+        : Math.max(4, Math.round(((88 - rawReadiness) / 88) * MUSCLE_DECAY_HOURS[muscleId]));
 
     muscles[muscleId] = {
       muscleId,
@@ -158,6 +304,8 @@ export function computeRecoverySummary(
       statusLabel: label,
       hoursUntilFull,
       lastTrainedLabel: formatHoursAgo(lastTrainedHours[muscleId]),
+      hardSets7d,
+      volumePenaltyPct,
     };
   }
 
@@ -186,7 +334,7 @@ export function computeRecoverySummary(
   };
 
   // Avoid repeating the exact same session title as the most recent workout if another focus is similarly fresh
-  const lastTitle = history[0]?.title;
+  const lastTitle = sortedValidSessions[0]?.session.title;
   const rankedFocuses = (Object.entries(scores) as Array<[Exclude<SessionFocus, 'Full Body'>, number]>)
     .map(([focus, score]) => ({
       focus,
@@ -241,6 +389,7 @@ export function computeRecoverySummary(
     readyMuscles,
     recommendedFocus,
     recommendedReason,
+    systemicFatiguePct,
     muscles,
   };
 }
