@@ -2,7 +2,7 @@ import {
   getLocationMaxWeightForCapability,
   resolveEffectiveEquipmentForLocation,
 } from '@/data/equipmentCatalog';
-import { EXERCISES } from '@/data/exercises';
+import { EXERCISE_MAP, EXERCISES } from '@/data/exercises';
 import { LOCATION_META } from '@/data/metadata';
 import { evaluateExerciseProgression } from '@/engine/progressionRules';
 import type {
@@ -12,6 +12,7 @@ import type {
   ExerciseDefinition,
   ExerciseProgression,
   GoalId,
+  LocationId,
   LocationInventoryAssignment,
   MovementPattern,
   PlannedSet,
@@ -251,6 +252,104 @@ export function scoreExerciseCandidate(
   return score;
 }
 
+export interface BuildWorkoutExerciseOptions {
+  exercise: ExerciseDefinition;
+  plan: PlanSettings;
+  progressions: Record<string, ExerciseProgression>;
+  locationId: LocationId;
+  locationInventory?: LocationInventoryAssignment[];
+  recovery?: RecoverySummary;
+  plannedSetsOverride?: number;
+  instanceId: string;
+}
+
+/**
+ * Builds a single WorkoutExercise seeded from saved progressions, plan goal/experience,
+ * and active location weight caps (`locationCapLb`). Shared by workout generation and
+ * in-place exercise replacement.
+ */
+export function buildWorkoutExercise({
+  exercise,
+  plan,
+  progressions,
+  locationId,
+  locationInventory,
+  recovery,
+  plannedSetsOverride,
+  instanceId,
+}: BuildWorkoutExerciseOptions): WorkoutExercise {
+  const isNoEquipment = locationId === 'no_equipment';
+  const base = getGoalPrescription(plan.goal, exercise, plan.experience);
+  const prev = progressions[exercise.id];
+
+  let targetWeightLb =
+    exercise.trackingType === 'weight_reps'
+      ? (prev?.recommendedWeightLb ?? exercise.defaultWeightLb[plan.experience])
+      : 0;
+
+  let locationCapNote: string | undefined;
+  let appliedLocationCapLb: number | undefined;
+  if (exercise.trackingType === 'weight_reps' && locationInventory && !isNoEquipment) {
+    let minCapLb: number | null = null;
+    for (const eq of exercise.requiredEquipment) {
+      if (eq === 'bodyweight') continue;
+      const maxAtLoc = getLocationMaxWeightForCapability(
+        locationId,
+        eq,
+        locationInventory,
+      );
+      if (maxAtLoc !== null) {
+        minCapLb = minCapLb === null ? maxAtLoc : Math.min(minCapLb, maxAtLoc);
+      }
+    }
+    if (minCapLb !== null && targetWeightLb > minCapLb) {
+      targetWeightLb = minCapLb;
+      appliedLocationCapLb = minCapLb;
+      locationCapNote = `Capped to ${minCapLb} lb based on ${LOCATION_META[locationId].label} inventory.`;
+    }
+  }
+
+  const targetReps = prev?.recommendedReps ?? base.reps;
+
+  let plannedSets: number;
+  if (typeof plannedSetsOverride === 'number' && plannedSetsOverride >= 1) {
+    plannedSets = Math.round(plannedSetsOverride);
+  } else {
+    // Slight volume reduction if primary muscle is still recovering (<52%)
+    const minPrimaryReadiness = recovery
+      ? Math.min(...exercise.primaryMuscles.map((m) => recovery.muscles[m]?.readinessPct ?? 90))
+      : 90;
+    plannedSets = minPrimaryReadiness < 52 && base.sets > 2 ? base.sets - 1 : base.sets;
+  }
+
+  const sets: PlannedSet[] = Array.from({ length: plannedSets }, (_, i) => ({
+    setNumber: i + 1,
+    targetReps,
+    targetWeightLb,
+    actualReps: targetReps,
+    actualWeightLb: targetWeightLb,
+    completed: false,
+  }));
+
+  const adaptationNote = [locationCapNote, prev?.lastNote].filter(Boolean).join(' ') || undefined;
+
+  return {
+    instanceId,
+    exerciseId: exercise.id,
+    name: exercise.name,
+    visual: exercise.visual,
+    trackingType: exercise.trackingType,
+    plannedSets,
+    targetReps,
+    targetWeightLb,
+    restSec: base.restSec,
+    sets,
+    effortRating: null,
+    adaptationNote,
+    ...(appliedLocationCapLb !== undefined ? { locationCapLb: appliedLocationCapLb } : {}),
+  };
+}
+
 export interface GenerateWorkoutOptions {
   plan: PlanSettings;
   recovery: RecoverySummary;
@@ -340,74 +439,52 @@ export function generateAdaptiveWorkout({
     }
   }
 
-  const nowMs = now.getTime();
-  const workoutExercises: WorkoutExercise[] = chosen.map((ex, idx) => {
-    const base = getGoalPrescription(plan.goal, ex, plan.experience);
-    const prev = progressions[ex.id];
+  // Apply persisted Plan lineup slot overrides for this focus when compatible with active location equipment
+  const focusOverrides = plan.exerciseSlotOverrides?.[focus];
+  if (focusOverrides) {
+    const overrideEntries = Object.entries(focusOverrides)
+      .map(([slotKey, exId]) => ({ slotIdx: Number(slotKey), exId }))
+      .filter(
+        ({ slotIdx, exId }) =>
+          Number.isInteger(slotIdx) &&
+          slotIdx >= 0 &&
+          slotIdx < chosen.length &&
+          typeof exId === 'string',
+      )
+      .sort((a, b) => a.slotIdx - b.slotIdx);
 
-    let targetWeightLb =
-      ex.trackingType === 'weight_reps'
-        ? (prev?.recommendedWeightLb ?? ex.defaultWeightLb[plan.experience])
-        : 0;
-
-    let locationCapNote: string | undefined;
-    let appliedLocationCapLb: number | undefined;
-    if (ex.trackingType === 'weight_reps' && locationInventory && !isNoEquipment) {
-      let minCapLb: number | null = null;
-      for (const eq of ex.requiredEquipment) {
-        if (eq === 'bodyweight') continue;
-        const maxAtLoc = getLocationMaxWeightForCapability(
-          plan.activeLocation,
-          eq,
-          locationInventory,
-        );
-        if (maxAtLoc !== null) {
-          minCapLb = minCapLb === null ? maxAtLoc : Math.min(minCapLb, maxAtLoc);
-        }
+    for (const { slotIdx, exId } of overrideEntries) {
+      const overrideDef = EXERCISE_MAP[exId];
+      if (!overrideDef) continue;
+      if (!isExerciseAllowedForEquipment(overrideDef, availableEquipment, isNoEquipment)) {
+        continue;
       }
-      if (minCapLb !== null && targetWeightLb > minCapLb) {
-        targetWeightLb = minCapLb;
-        appliedLocationCapLb = minCapLb;
-        locationCapNote = `Capped to ${minCapLb} lb based on ${LOCATION_META[plan.activeLocation].label} inventory.`;
+
+      const existingIdx = chosen.findIndex((ex) => ex.id === overrideDef.id);
+      if (existingIdx === slotIdx) continue;
+      if (existingIdx !== -1) {
+        // Swap slots cleanly so no duplicate exercise appears in the generated session
+        const displaced = chosen[slotIdx];
+        chosen[slotIdx] = overrideDef;
+        chosen[existingIdx] = displaced;
+      } else {
+        chosen[slotIdx] = overrideDef;
       }
     }
+  }
 
-    const targetReps = prev?.recommendedReps ?? base.reps;
-
-    // Slight volume reduction if primary muscle is still recovering (<52%)
-    const minPrimaryReadiness = Math.min(
-      ...ex.primaryMuscles.map((m) => recovery.muscles[m]?.readinessPct ?? 90),
-    );
-    const plannedSets =
-      minPrimaryReadiness < 52 && base.sets > 2 ? base.sets - 1 : base.sets;
-
-    const sets: PlannedSet[] = Array.from({ length: plannedSets }, (_, i) => ({
-      setNumber: i + 1,
-      targetReps,
-      targetWeightLb,
-      actualReps: targetReps,
-      actualWeightLb: targetWeightLb,
-      completed: false,
-    }));
-
-    const adaptationNote = [locationCapNote, prev?.lastNote].filter(Boolean).join(' ') || undefined;
-
-    return {
+  const nowMs = now.getTime();
+  const workoutExercises: WorkoutExercise[] = chosen.map((ex, idx) =>
+    buildWorkoutExercise({
+      exercise: ex,
+      plan,
+      progressions,
+      locationId: plan.activeLocation,
+      locationInventory,
+      recovery,
       instanceId: `${ex.id}-${idx}-${nowMs}`,
-      exerciseId: ex.id,
-      name: ex.name,
-      visual: ex.visual,
-      trackingType: ex.trackingType,
-      plannedSets,
-      targetReps,
-      targetWeightLb,
-      restSec: base.restSec,
-      sets,
-      effortRating: null,
-      adaptationNote,
-      ...(appliedLocationCapLb !== undefined ? { locationCapLb: appliedLocationCapLb } : {}),
-    };
-  });
+    }),
+  );
 
   const locLabel = LOCATION_META[plan.activeLocation].label;
   const adaptedCount = workoutExercises.filter((e) => Boolean(e.adaptationNote)).length;

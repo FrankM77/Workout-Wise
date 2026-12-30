@@ -1,5 +1,6 @@
+import { EXERCISE_MAP } from '@/data/exercises';
 import { computeRecoverySummary } from '@/engine/recoveryEngine';
-import { generateAdaptiveWorkout } from '@/engine/workoutGenerator';
+import { buildWorkoutExercise, generateAdaptiveWorkout } from '@/engine/workoutGenerator';
 import type { ActiveWorkout, DailyReadinessRating } from '@/models/types';
 import { saveActiveWorkoutToCloud } from '@/services/workoutSyncService';
 import { runCloudWrite } from '@/stores/slices/storeHelpers';
@@ -50,9 +51,39 @@ export function createRecoverySlice(): WorkoutSliceCreator<RecoverySlice> {
           variationSeed,
           now,
         });
+
+        // Preserve any pre-start manual swaps on the same focus while still applying updated readiness scaling
+        const mergedExercises =
+          generated.title === activeWorkout.title
+            ? generated.exercises.map((genEx, idx) => {
+                const prevSlot = activeWorkout.exercises[idx];
+                if (!prevSlot?.isCustomSwap) return genEx;
+                const swapDef = EXERCISE_MAP[prevSlot.exerciseId];
+                if (!swapDef) return genEx;
+                return {
+                  ...buildWorkoutExercise({
+                    exercise: swapDef,
+                    plan,
+                    progressions,
+                    locationId: generated.locationId,
+                    locationInventory,
+                    recovery,
+                    plannedSetsOverride: Math.max(1, prevSlot.sets.length),
+                    instanceId: prevSlot.instanceId,
+                  }),
+                  isCustomSwap: true,
+                };
+              })
+            : generated.exercises;
+
+        const reconciledGenerated: ActiveWorkout = {
+          ...generated,
+          exercises: mergedExercises,
+        };
+
         nextWorkout = options?.startSession
-          ? { ...generated, startedAt: nowISO, updatedAt: nowISO }
-          : generated;
+          ? { ...reconciledGenerated, startedAt: nowISO, updatedAt: nowISO }
+          : reconciledGenerated;
       } else if (options?.startSession && !activeWorkout.startedAt) {
         nextWorkout = { ...activeWorkout, startedAt: nowISO, updatedAt: nowISO };
       }

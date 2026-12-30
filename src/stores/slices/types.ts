@@ -74,6 +74,16 @@ export interface SessionSlice {
     instanceId: string,
     setNumber: number,
   ) => { removed: boolean; allSetsCompleted: boolean };
+  replaceExercise: (
+    instanceId: string,
+    newExerciseId: string,
+    options?: { allowDiscardCompleted?: boolean },
+  ) => { replaced: boolean; reason?: 'not_found' | 'same_exercise' | 'has_completed_sets' };
+  replacePlanExercise: (
+    slotIndex: number,
+    newExerciseId: string,
+  ) => { replaced: boolean; reason?: 'not_found' | 'same_exercise' | 'has_completed_sets' };
+  clearPlanExerciseOverrides: (focus?: SessionFocus) => void;
   toggleSetCompleteQuick: (instanceId: string) => void;
   completeWorkout: (expectedWorkoutId?: string) => CompletedWorkout | null;
 

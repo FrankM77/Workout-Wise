@@ -11,6 +11,7 @@ import type {
   LimitationId,
   LocationId,
   LocationInventoryAssignment,
+  WorkoutExercise,
 } from '@/models/types';
 import { useAuthStore } from '@/stores/authStore';
 import { useWorkoutStore } from '@/stores/useWorkoutStore';
@@ -35,9 +36,12 @@ export const BODYWEIGHT_SURFACE_SUGGESTIONS = [
 
 export function usePlanViewState() {
   const plan = useWorkoutStore((s) => s.plan);
+  const activeWorkout = useWorkoutStore((s) => s.activeWorkout);
   const locationInventory = useWorkoutStore((s) => s.locationInventory);
   const customEquipment = useWorkoutStore((s) => s.customEquipment);
   const updatePlan = useWorkoutStore((s) => s.updatePlan);
+  const replacePlanExercise = useWorkoutStore((s) => s.replacePlanExercise);
+  const clearPlanExerciseOverrides = useWorkoutStore((s) => s.clearPlanExerciseOverrides);
   const setActiveLocation = useWorkoutStore((s) => s.setActiveLocation);
   const toggleLocationEquipment = useWorkoutStore((s) => s.toggleLocationEquipment);
   const assignEquipmentToLocation = useWorkoutStore((s) => s.assignEquipmentToLocation);
@@ -66,6 +70,10 @@ export function usePlanViewState() {
   const [editingAssignment, setEditingAssignment] = useState<{
     assignment: LocationInventoryAssignment;
     label: string;
+  } | null>(null);
+  const [replacingSlot, setReplacingSlot] = useState<{
+    slotIndex: number;
+    exercise: WorkoutExercise;
   } | null>(null);
   const [equipmentFilter, setEquipmentFilter] = useState<'assigned' | 'all' | EquipmentCategoryId>(
     'assigned',
@@ -152,8 +160,21 @@ export function usePlanViewState() {
     setEditingCustomItem(null);
   };
 
+  const openReplaceSlot = (slotIndex: number, exercise: WorkoutExercise) => {
+    setReplacingSlot({ slotIndex, exercise });
+  };
+
+  const handleSelectPlanReplacement = (newExerciseId: string) => {
+    if (!replacingSlot) return;
+    const result = replacePlanExercise(replacingSlot.slotIndex, newExerciseId);
+    if (result.replaced) {
+      setReplacingSlot(null);
+    }
+  };
+
   return {
     plan,
+    activeWorkout,
     customEquipment,
     authUser,
     isSigningIn,
@@ -174,6 +195,11 @@ export function usePlanViewState() {
     editingCustomItem,
     editingAssignment,
     setEditingAssignment,
+    replacingSlot,
+    setReplacingSlot,
+    openReplaceSlot,
+    handleSelectPlanReplacement,
+    clearPlanExerciseOverrides,
     equipmentFilter,
     setEquipmentFilter,
     equipmentSearch,

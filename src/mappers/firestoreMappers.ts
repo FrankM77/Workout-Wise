@@ -110,6 +110,12 @@ export function planFromFirestore(data: Record<string, unknown>): PlanSettings {
       home: [],
       no_equipment: [],
     },
+    ...(data.exerciseSlotOverrides && typeof data.exerciseSlotOverrides === 'object'
+      ? {
+          exerciseSlotOverrides:
+            data.exerciseSlotOverrides as PlanSettings['exerciseSlotOverrides'],
+        }
+      : {}),
     updatedAt: normalizeTimestampISO(data.updatedAt),
   };
 }

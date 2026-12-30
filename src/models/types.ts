@@ -239,6 +239,8 @@ export interface WorkoutExercise {
   adaptationNote?: string;
   /** Present when targetWeightLb was capped by the active location's equipment inventory. */
   locationCapLb?: number;
+  /** Set when swapped manually in the current workout before completion so pre-workout check-in preserves it. */
+  isCustomSwap?: boolean;
 }
 
 export interface ActiveWorkout {
@@ -299,6 +301,8 @@ export interface PlanSettings {
   activeLocation: LocationId;
   locationEquipment: Record<LocationId, EquipmentId[]>;
   customEquipmentByLocation: Record<LocationId, string[]>;
+  /** Pinned replacement exercise IDs per session focus and slot index (from Plan lineup swaps). */
+  exerciseSlotOverrides?: Partial<Record<SessionFocus, Record<string, string>>>;
   updatedAt?: string;
 }
 
