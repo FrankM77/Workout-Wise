@@ -36,7 +36,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <HashRouter>
-        <div className="min-h-[100dvh] bg-canvas text-white flex flex-col">
+        <div className="min-h-[100dvh] bg-canvas text-white flex flex-col overflow-x-clip">
           <AuthSyncBootstrap />
           <TopNavigation />
           <main className="flex-1">
@@ -54,7 +54,7 @@ export default function App() {
             id="ios-haptic-trigger"
             htmlFor="ios-haptic-checkbox"
             aria-hidden="true"
-            className="fixed opacity-0 pointer-events-none -z-50"
+            className="fixed top-0 left-0 opacity-0 pointer-events-none -z-50"
           >
             <input
               type="checkbox"

@@ -70,6 +70,10 @@ export interface SessionSlice {
     reps: number,
     weightLb: number,
   ) => { allSetsCompleted: boolean };
+  removeSet: (
+    instanceId: string,
+    setNumber: number,
+  ) => { removed: boolean; allSetsCompleted: boolean };
   toggleSetCompleteQuick: (instanceId: string) => void;
   completeWorkout: (expectedWorkoutId?: string) => CompletedWorkout | null;
 

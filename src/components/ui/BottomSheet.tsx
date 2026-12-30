@@ -1,5 +1,6 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { X } from 'lucide-react';
+import { acquireScrollLock } from '@/utils/scrollLock';
 
 interface BottomSheetProps {
   isOpen: boolean;
@@ -20,19 +21,21 @@ export function BottomSheet({
   children,
   maxWidthClass = 'sm:max-w-[440px]',
 }: BottomSheetProps) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    const releaseScrollLock = acquireScrollLock();
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
+      releaseScrollLock();
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -81,7 +84,7 @@ export function BottomSheet({
         </div>
 
         {/* Scrollable body */}
-        <div className="overflow-y-auto px-5 py-4 pb-safe-or-4">{children}</div>
+        <div className="overflow-y-auto overscroll-contain px-5 py-4 pb-safe-or-4">{children}</div>
       </div>
     </div>
   );

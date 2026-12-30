@@ -48,6 +48,11 @@ import {
 import { useWorkoutStore } from '@/stores/useWorkoutStore';
 import { getLocalDateISO, parseLocalDateISO } from '@/utils/dateUtils';
 import { calculatePlates } from '@/utils/plateCalc';
+import {
+  acquireScrollLock,
+  getActiveScrollLockCount,
+  resetScrollLock,
+} from '@/utils/scrollLock';
 import { getSyncStatusDisplay } from '@/utils/syncStatusDisplay';
 
 describe('Adaptive Workout Generator', () => {
@@ -1931,6 +1936,210 @@ describe('Stage 3 Sync Audit — 168h Window, locationCapLb & focusOverride Seri
     useWorkoutStore.getState().disconnectCloudAccount();
     useWorkoutStore.getState().resetDemoData();
     expect(useWorkoutStore.getState().focusOverride).toBeNull();
+  });
+});
+
+describe('Active Workout Set Removal & iOS Scroll Lock Cleanup', () => {
+  beforeEach(() => {
+    useWorkoutStore.getState().resetDemoData();
+  });
+
+  it('removes a set, re-indexes set numbers, enforces the minimum-1-set guard, and preserves completedSets-only recovery math', () => {
+    // Pick a weighted exercise with at least 3 sets
+    const store = useWorkoutStore.getState();
+    const target = store.activeWorkout.exercises.find(
+      (ex) => ex.trackingType === 'weight_reps' && ex.sets.length >= 3,
+    );
+    expect(target).toBeDefined();
+    if (!target) return;
+
+    // Normalize target to exactly 3 sets so assertions are exact
+    const threeSets = target.sets.slice(0, 3).map((s, idx) => ({
+      ...s,
+      setNumber: idx + 1,
+      actualReps: 8,
+      actualWeightLb: 135,
+      completed: false,
+      completedAt: undefined,
+    }));
+    useWorkoutStore.setState((state) => ({
+      history: [],
+      activeWorkout: {
+        ...state.activeWorkout,
+        exercises: state.activeWorkout.exercises.map((ex) =>
+          ex.instanceId === target.instanceId
+            ? { ...ex, plannedSets: 3, sets: threeSets }
+            : ex,
+        ),
+      },
+    }));
+
+    // Log Set 1 and Set 2, then remove uncompleted Set 3 -> reduces 3 sets to 2 and marks exercise complete
+    useWorkoutStore.getState().logSet(target.instanceId, 1, 8, 135);
+    useWorkoutStore.getState().logSet(target.instanceId, 2, 8, 135);
+    const removeThird = useWorkoutStore.getState().removeSet(target.instanceId, 3);
+    expect(removeThird).toEqual({ removed: true, allSetsCompleted: true });
+
+    const afterRemoveThird = useWorkoutStore
+      .getState()
+      .activeWorkout.exercises.find((e) => e.instanceId === target.instanceId)!;
+    expect(afterRemoveThird.plannedSets).toBe(2);
+    expect(afterRemoveThird.sets.map((s) => s.setNumber)).toEqual([1, 2]);
+    expect(afterRemoveThird.sets.every((s) => s.completed)).toBe(true);
+
+    // Removing Set 1 leaves 1 set re-indexed as Set 1
+    const removeFirst = useWorkoutStore.getState().removeSet(target.instanceId, 1);
+    expect(removeFirst).toEqual({ removed: true, allSetsCompleted: true });
+
+    const afterRemoveFirst = useWorkoutStore
+      .getState()
+      .activeWorkout.exercises.find((e) => e.instanceId === target.instanceId)!;
+    expect(afterRemoveFirst.plannedSets).toBe(1);
+    expect(afterRemoveFirst.sets.map((s) => s.setNumber)).toEqual([1]);
+
+    // Minimum-1-set guard: cannot remove the final remaining set
+    const blockedRemove = useWorkoutStore.getState().removeSet(target.instanceId, 1);
+    expect(blockedRemove).toEqual({ removed: false, allSetsCompleted: false });
+    const afterBlocked = useWorkoutStore
+      .getState()
+      .activeWorkout.exercises.find((e) => e.instanceId === target.instanceId)!;
+    expect(afterBlocked.sets).toHaveLength(1);
+    expect(afterBlocked.plannedSets).toBe(1);
+
+    // Verify completed workout + recovery math with a clean 3->2 set reduction vs 3 full sets
+    useWorkoutStore.getState().resetDemoData();
+    const freshTarget = useWorkoutStore
+      .getState()
+      .activeWorkout.exercises.find(
+        (ex) => ex.trackingType === 'weight_reps' && ex.sets.length >= 3,
+      )!;
+    const baseSets = freshTarget.sets.slice(0, 3).map((s, idx) => ({
+      ...s,
+      setNumber: idx + 1,
+      actualReps: 10,
+      actualWeightLb: 100,
+      completed: false,
+      completedAt: undefined,
+    }));
+    useWorkoutStore.setState((state) => ({
+      history: [],
+      activeWorkout: {
+        ...state.activeWorkout,
+        exercises: state.activeWorkout.exercises.map((ex) =>
+          ex.instanceId === freshTarget.instanceId
+            ? { ...ex, plannedSets: 3, sets: baseSets }
+            : ex,
+        ),
+      },
+    }));
+
+    // Log 2 sets, remove uncompleted 3rd set, submit effort, complete workout
+    useWorkoutStore.getState().logSet(freshTarget.instanceId, 1, 10, 100);
+    useWorkoutStore.getState().logSet(freshTarget.instanceId, 2, 10, 100);
+    useWorkoutStore.getState().removeSet(freshTarget.instanceId, 3);
+    useWorkoutStore.getState().submitExerciseEffort(freshTarget.instanceId, 8);
+    const savedTwoSets = useWorkoutStore.getState().completeWorkout();
+
+    expect(savedTwoSets).not.toBeNull();
+    expect(savedTwoSets!.exercises).toHaveLength(1);
+    expect(savedTwoSets!.exercises[0].setsCompleted).toBe(2);
+    expect(savedTwoSets!.exercises[0].completedSets?.map((s) => s.setNumber)).toEqual([1, 2]);
+    expect(savedTwoSets!.totalVolumeLb).toBe(2000);
+
+    // Compare recovery readiness: 2 completed sets must create less primary fatigue than 3 completed sets
+    const def = EXERCISE_MAP[freshTarget.exerciseId];
+    const primaryMuscle = def.primaryMuscles[0];
+    const now = new Date(savedTwoSets!.completedAt);
+    const twoSetRecovery = computeRecoverySummary([savedTwoSets!], 'full_body', now);
+    const threeSetWorkout: CompletedWorkout = {
+      ...savedTwoSets!,
+      id: 'wk-three-sets-compare',
+      exercises: [
+        {
+          ...savedTwoSets!.exercises[0],
+          setsCompleted: 3,
+          totalReps: 30,
+          volumeLb: 3000,
+          completedSets: [
+            ...savedTwoSets!.exercises[0].completedSets!,
+            {
+              setNumber: 3,
+              actualReps: 10,
+              actualWeightLb: 100,
+              completed: true,
+              completedAt: savedTwoSets!.completedAt,
+            },
+          ],
+        },
+      ],
+    };
+    const threeSetRecovery = computeRecoverySummary([threeSetWorkout], 'full_body', now);
+    expect(twoSetRecovery.muscles[primaryMuscle].readinessPct).toBeGreaterThan(
+      threeSetRecovery.muscles[primaryMuscle].readinessPct,
+    );
+  });
+
+  it('ref-counts overlapping modal scroll locks and clears overflow even when modals close out of order', () => {
+    const makeStyle = () => {
+      const store: Record<string, string> = {};
+      return {
+        get overflow() {
+          return store.overflow ?? '';
+        },
+        set overflow(val: string) {
+          store.overflow = val;
+        },
+        removeProperty(prop: string) {
+          delete store[prop];
+        },
+      };
+    };
+
+    const mockDoc = {
+      documentElement: { style: makeStyle() },
+      body: { style: makeStyle() },
+    };
+
+    const originalDoc = globalThis.document;
+    Object.defineProperty(globalThis, 'document', {
+      value: mockDoc,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      resetScrollLock();
+      expect(getActiveScrollLockCount()).toBe(0);
+
+      // Simulate DailyReadinessSheet opening -> ExerciseLogModal opening before first finishes closing
+      const releaseSheetA = acquireScrollLock();
+      expect(getActiveScrollLockCount()).toBe(1);
+      expect(mockDoc.body.style.overflow).toBe('hidden');
+      expect(mockDoc.documentElement.style.overflow).toBe('hidden');
+
+      const releaseSheetB = acquireScrollLock();
+      expect(getActiveScrollLockCount()).toBe(2);
+
+      // Close Sheet A first (FIFO out-of-order) -> scroll remains locked for Sheet B
+      releaseSheetA();
+      // Idempotent second release must not underflow
+      releaseSheetA();
+      expect(getActiveScrollLockCount()).toBe(1);
+      expect(mockDoc.body.style.overflow).toBe('hidden');
+
+      // Close Sheet B -> overflow strictly cleared on both html & body (never stuck at 'hidden')
+      releaseSheetB();
+      expect(getActiveScrollLockCount()).toBe(0);
+      expect(mockDoc.body.style.overflow).toBe('');
+      expect(mockDoc.documentElement.style.overflow).toBe('');
+    } finally {
+      resetScrollLock();
+      Object.defineProperty(globalThis, 'document', {
+        value: originalDoc,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });
 

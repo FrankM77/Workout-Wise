@@ -8,6 +8,7 @@ import {
   Plus,
   Sparkles,
   Timer,
+  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import { ExerciseHowToModal } from '@/components/modals/ExerciseHowToModal';
@@ -47,6 +48,7 @@ export function ExerciseLogModal({
   onClose,
 }: ExerciseLogModalProps) {
   const logSet = useWorkoutStore((s) => s.logSet);
+  const removeSet = useWorkoutStore((s) => s.removeSet);
   const submitExerciseEffort = useWorkoutStore((s) => s.submitExerciseEffort);
   const openRestTimer = useWorkoutStore((s) => s.openRestTimer);
   const startRestTimer = useWorkoutStore((s) => s.startRestTimer);
@@ -141,6 +143,32 @@ export function ExerciseLogModal({
     }
   };
 
+  const handleRemoveSet = (setNumber: number) => {
+    if (exercise.sets.length <= 1) return;
+    triggerHaptic('light');
+    const remainingBeforeReindex = exercise.sets.filter((s) => s.setNumber !== setNumber);
+    const result = removeSet(exercise.instanceId, setNumber);
+    if (!result.removed) return;
+
+    const nextLength = remainingBeforeReindex.length;
+    if (result.allSetsCompleted && exercise.effortRating === null) {
+      triggerHaptic('success');
+      setActiveSetNum(nextLength);
+      setMode('effort');
+      return;
+    }
+
+    if (setNumber < activeSetNum) {
+      setActiveSetNum((prev) => Math.max(1, prev - 1));
+    } else if (setNumber === activeSetNum) {
+      const reindexed = remainingBeforeReindex.map((s, idx) => ({ ...s, setNumber: idx + 1 }));
+      const nextIncomplete = reindexed.find((s) => !s.completed);
+      setActiveSetNum(nextIncomplete?.setNumber ?? Math.min(activeSetNum, nextLength));
+    } else if (activeSetNum > nextLength) {
+      setActiveSetNum(nextLength);
+    }
+  };
+
   const handleSaveEffort = (advance: boolean) => {
     triggerHaptic('success');
     submitExerciseEffort(exercise.instanceId, effortValue);
@@ -201,29 +229,77 @@ export function ExerciseLogModal({
               </button>
             </div>
 
-            {/* Per-Set Selector Pills */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {/* Per-Set Rows (select any set to edit/log; remove uncompleted sets when >1 remain) */}
+            <div className="space-y-1.5 max-h-[196px] overflow-y-auto overscroll-contain pr-0.5">
               {exercise.sets.map((s) => {
                 const isCurrent = s.setNumber === activeSetNum;
+                const canRemove = !s.completed && exercise.sets.length > 1;
+                const setSummary = isWeighted
+                  ? `${s.actualReps} × ${s.actualWeightLb} lb`
+                  : exercise.trackingType === 'timed'
+                    ? `${s.actualReps} s`
+                    : `${s.actualReps} reps`;
                 return (
-                  <button
+                  <div
                     key={s.setNumber}
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic('light');
-                      setActiveSetNum(s.setNumber);
-                    }}
-                    className={`flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                    className={`flex items-center gap-1.5 rounded-xl border transition ${
                       isCurrent
-                        ? 'border-coral bg-coral-muted text-white'
+                        ? 'border-coral bg-coral-muted'
                         : s.completed
-                          ? 'border-sun/30 bg-sun-soft text-sun'
-                          : 'border-white/[0.07] bg-surface-subtle text-lavender hover:text-white'
+                          ? 'border-sun/30 bg-sun-soft'
+                          : 'border-white/[0.07] bg-surface-subtle hover:border-white/15'
                     }`}
                   >
-                    {s.completed && <Check className="h-3.5 w-3.5 stroke-[3]" aria-hidden="true" />}
-                    <span>Set {s.setNumber}</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setActiveSetNum(s.setNumber);
+                      }}
+                      className="flex flex-1 min-h-[42px] items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium"
+                    >
+                      <span
+                        className={`inline-flex items-center gap-1.5 ${
+                          isCurrent
+                            ? 'text-white font-semibold'
+                            : s.completed
+                              ? 'text-sun'
+                              : 'text-lavender-bright'
+                        }`}
+                      >
+                        {s.completed && (
+                          <Check className="h-3.5 w-3.5 stroke-[3]" aria-hidden="true" />
+                        )}
+                        <span>Set {s.setNumber}</span>
+                      </span>
+                      <span
+                        className={`tabular-nums ${
+                          isCurrent
+                            ? 'text-white'
+                            : s.completed
+                              ? 'text-sun/90'
+                              : 'text-lavender'
+                        }`}
+                      >
+                        {setSummary}
+                      </span>
+                    </button>
+
+                    {canRemove && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveSet(s.setNumber);
+                        }}
+                        aria-label={`Remove Set ${s.setNumber}`}
+                        title={`Remove Set ${s.setNumber}`}
+                        className="mr-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-lavender hover:bg-white/[0.06] hover:text-coral active:scale-95 transition"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>

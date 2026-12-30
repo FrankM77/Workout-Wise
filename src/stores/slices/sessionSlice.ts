@@ -156,6 +156,48 @@ export function createSessionSlice(
       return { allSetsCompleted };
     },
 
+    removeSet: (instanceId, setNumber) => {
+      const active = get().activeWorkout;
+      const target = active.exercises.find((ex) => ex.instanceId === instanceId);
+      if (!target || target.sets.length <= 1) {
+        return { removed: false, allSetsCompleted: false };
+      }
+      if (!target.sets.some((s) => s.setNumber === setNumber)) {
+        return { removed: false, allSetsCompleted: false };
+      }
+
+      let allSetsCompleted = false;
+      const nowISO = new Date().toISOString();
+
+      const exercises = active.exercises.map((ex) => {
+        if (ex.instanceId !== instanceId) return ex;
+        const remaining = ex.sets
+          .filter((s) => s.setNumber !== setNumber)
+          .map((s, idx) => ({ ...s, setNumber: idx + 1 }));
+        allSetsCompleted = remaining.length > 0 && remaining.every((s) => s.completed);
+        return {
+          ...ex,
+          plannedSets: remaining.length,
+          sets: remaining,
+        };
+      });
+
+      const updatedWorkout: ActiveWorkout = {
+        ...active,
+        updatedAt: nowISO,
+        exercises,
+      };
+
+      set({ activeWorkout: updatedWorkout });
+
+      const uid = get().activeUid;
+      if (uid) {
+        runCloudWrite(() => saveActiveWorkoutToCloud(uid, updatedWorkout));
+      }
+
+      return { removed: true, allSetsCompleted };
+    },
+
     toggleSetCompleteQuick: (instanceId) => {
       const active = get().activeWorkout;
       const nowISO = new Date().toISOString();
