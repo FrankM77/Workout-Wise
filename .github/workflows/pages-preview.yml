@@ -1,9 +1,9 @@
-name: Deploy GitHub Pages Preview
+name: Deploy GitHub Pages
 
 on:
   push:
     branches:
-      - preview/gym-test
+      - main
   workflow_dispatch:
 
 permissions:
