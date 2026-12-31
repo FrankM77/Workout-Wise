@@ -3,6 +3,7 @@ import { LocationResistanceModal } from '@/components/modals/LocationResistanceM
 import { ProgressionRulesModal } from '@/components/modals/ProgressionRulesModal';
 import { ReplaceExerciseSheet } from '@/components/modals/ReplaceExerciseSheet';
 import { AccountSyncCard } from '@/views/plan/AccountSyncCard';
+import { DataBackupCard } from '@/views/plan/DataBackupCard';
 import { EquipmentInventoryCard } from '@/views/plan/EquipmentInventoryCard';
 import { GoalsLimitationsCard } from '@/views/plan/GoalsLimitationsCard';
 import { PlanLineupCard } from '@/views/plan/PlanLineupCard';
@@ -87,6 +88,8 @@ export function PlanView() {
           onOpenProgressionRules={() => state.setRulesModalOpen(true)}
           onResetDemoData={state.resetDemoData}
         />
+
+        <DataBackupCard isSignedIn={Boolean(state.authUser)} />
       </div>
 
       <PlanPickerSheets

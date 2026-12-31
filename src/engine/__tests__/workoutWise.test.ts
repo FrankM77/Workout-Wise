@@ -48,6 +48,14 @@ import {
   validateEquipmentPhotoFile,
 } from '@/services/workoutSyncService';
 import { useWorkoutStore } from '@/stores/useWorkoutStore';
+import {
+  BACKUP_APP_ID,
+  BACKUP_SCHEMA_VERSION,
+  exportBackupPayload,
+  getBackupFilename,
+  parseAndValidateBackup,
+  serializeBackupJson,
+} from '@/utils/backup';
 import { getLocalDateISO, parseLocalDateISO } from '@/utils/dateUtils';
 import { calculatePlates } from '@/utils/plateCalc';
 import {
@@ -2377,6 +2385,265 @@ describe('Replace Exercise (In-Place Swap, Progression/Cap Seeding & Guards)', (
     const started = useWorkoutStore.getState().activeWorkout;
     expect(started.startedAt).not.toBeNull();
     expect(started.exercises[slotIdx].exerciseId).toBe(swapId);
+  });
+});
+
+describe('Versioned JSON Backup Export & Restore', () => {
+  beforeEach(() => {
+    useWorkoutStore.getState().resetDemoData();
+  });
+
+  it('round-trips export -> validate -> restore preserving plan, overrides, progressions, locationCapLb, activeWorkout, and completedWorkouts while stripping pendingPhotoDataUrl', () => {
+    const fixedNow = new Date('2026-12-31T18:00:00.000Z');
+
+    // Configure rich custom state: custom equipment with pendingPhotoDataUrl, Hotel cap, Plan slot override, focusOverride, and completed history
+    useWorkoutStore.getState().setActiveLocation('hotel');
+    useWorkoutStore.getState().regenerateWorkout('Upper Push');
+
+    const hotelDbAssignment: LocationInventoryAssignment = {
+      id: makeAssignmentId('hotel', 'standard', 'dumbbells'),
+      locationId: 'hotel',
+      equipmentType: 'standard',
+      equipmentId: 'dumbbells',
+      resistanceConfig: {
+        kind: 'weights_lb',
+        weightsLb: [10, 20, 30, 40, 50],
+        minWeightLb: 10,
+        maxWeightLb: 50,
+      },
+      assignedAt: fixedNow.toISOString(),
+      updatedAt: fixedNow.toISOString(),
+    };
+
+    const customWithBlob: CustomEquipmentItem = {
+      id: 'eq-custom-rings',
+      ownerUid: 'local',
+      title: 'Travel Gymnastic Rings',
+      description: 'Wood rings with cam buckle straps',
+      category: 'rope_suspension',
+      capabilityTag: 'pullup_bar',
+      specs: '28mm birch',
+      photoPath: 'users/uid-1/customEquipment/eq-custom-rings.jpg',
+      photoUrl: 'https://example.com/rings.jpg',
+      pendingPhotoDataUrl: 'data:image/jpeg;base64,HUGE_INLINE_BLOB_SHOULD_BE_STRIPPED',
+      createdAt: fixedNow.toISOString(),
+      updatedAt: fixedNow.toISOString(),
+    };
+
+    useWorkoutStore.getState().upsertCustomEquipment(customWithBlob, [
+      { locationId: 'hotel', configNote: 'Door anchor setup' },
+    ]);
+
+    useWorkoutStore.setState((state) => ({
+      locationInventory: [
+        ...state.locationInventory.filter((a) => a.id !== hotelDbAssignment.id),
+        hotelDbAssignment,
+      ],
+      progressions: {
+        ...state.progressions,
+        db_floor_press: {
+          exerciseId: 'db_floor_press',
+          recommendedWeightLb: 65,
+          recommendedReps: 10,
+          lastEffort: 7,
+          lastPerformedAt: fixedNow.toISOString(),
+          lastNote: 'Gym 65 lb baseline.',
+        },
+      },
+      dailyReadinessByDate: { '2026-12-31': 4 },
+    }));
+
+    const slotIndex = 1;
+    useWorkoutStore.getState().replacePlanExercise(slotIndex, 'db_floor_press');
+
+    const snapshotBefore = useWorkoutStore.getState();
+    const payload = exportBackupPayload(
+      {
+        plan: snapshotBefore.plan,
+        locationInventory: snapshotBefore.locationInventory,
+        customEquipment: snapshotBefore.customEquipment,
+        progressions: snapshotBefore.progressions,
+        activeWorkout: snapshotBefore.activeWorkout,
+        history: snapshotBefore.history,
+        dailyReadinessByDate: snapshotBefore.dailyReadinessByDate,
+        focusOverride: snapshotBefore.focusOverride,
+      },
+      fixedNow,
+    );
+
+    expect(payload.schemaVersion).toBe(BACKUP_SCHEMA_VERSION);
+    expect(payload.app).toBe(BACKUP_APP_ID);
+    expect(payload.exportedAt).toBe(fixedNow.toISOString());
+    expect(getBackupFilename(new Date('2026-12-31T12:00:00'))).toBe(
+      'workout-wise-backup-2026-12-31.json',
+    );
+
+    // Strip pendingPhotoDataUrl while retaining all other custom equipment metadata
+    const exportedCustom = payload.data.customEquipment.find((c) => c.id === 'eq-custom-rings');
+    expect(exportedCustom).toBeDefined();
+    expect(exportedCustom?.pendingPhotoDataUrl).toBeUndefined();
+    expect(exportedCustom?.photoPath).toBe('users/uid-1/customEquipment/eq-custom-rings.jpg');
+    expect(exportedCustom?.photoUrl).toBe('https://example.com/rings.jpg');
+    expect(exportedCustom?.title).toBe('Travel Gymnastic Rings');
+
+    const rawJson = serializeBackupJson(payload);
+    expect(rawJson).not.toContain('HUGE_INLINE_BLOB_SHOULD_BE_STRIPPED');
+
+    // Wipe local state completely via resetDemoData before restoring
+    useWorkoutStore.getState().resetDemoData();
+    expect(useWorkoutStore.getState().plan.activeLocation).toBe('gym');
+    expect(useWorkoutStore.getState().customEquipment).toHaveLength(0);
+
+    const parsed = parseAndValidateBackup(rawJson);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    useWorkoutStore.getState().restoreBackup(parsed.payload);
+    const restored = useWorkoutStore.getState();
+
+    expect(restored.plan.activeLocation).toBe('hotel');
+    expect(restored.plan.exerciseSlotOverrides?.['Upper Push']?.[String(slotIndex)]).toBe(
+      'db_floor_press',
+    );
+    expect(restored.focusOverride).toBe('Upper Push');
+    expect(restored.progressions['db_floor_press']?.recommendedWeightLb).toBe(65);
+    expect(restored.activeWorkout.exercises[slotIndex].exerciseId).toBe('db_floor_press');
+    expect(restored.activeWorkout.exercises[slotIndex].locationCapLb).toBe(50);
+    expect(restored.history).toHaveLength(snapshotBefore.history.length);
+    expect(restored.customEquipment.some((c) => c.id === 'eq-custom-rings')).toBe(true);
+    expect(restored.dailyReadinessByDate['2026-12-31']).toBe(4);
+  });
+
+  it('rejects malformed JSON, wrong app identifier, and unsupported schemaVersion with clear messages', () => {
+    const malformed = parseAndValidateBackup('{not valid json');
+    expect(malformed.ok).toBe(false);
+    if (!malformed.ok) {
+      expect(malformed.error.toLowerCase()).toContain('valid json');
+    }
+
+    const wrongApp = parseAndValidateBackup(
+      JSON.stringify({
+        schemaVersion: 1,
+        app: 'other-app',
+        exportedAt: '2026-12-31T18:00:00.000Z',
+        data: {},
+      }),
+    );
+    expect(wrongApp.ok).toBe(false);
+    if (!wrongApp.ok) {
+      expect(wrongApp.error).toContain('Workout Wise');
+    }
+
+    const futureVersion = parseAndValidateBackup(
+      JSON.stringify({
+        schemaVersion: 2,
+        app: 'workout-wise',
+        exportedAt: '2026-12-31T18:00:00.000Z',
+        data: {},
+      }),
+    );
+    expect(futureVersion.ok).toBe(false);
+    if (!futureVersion.ok) {
+      expect(futureVersion.error).toContain('v2');
+    }
+
+    const missingData = parseAndValidateBackup(
+      JSON.stringify({
+        schemaVersion: 1,
+        app: 'workout-wise',
+        exportedAt: '2026-12-31T18:00:00.000Z',
+      }),
+    );
+    expect(missingData.ok).toBe(false);
+    if (!missingData.ok) {
+      expect(missingData.error.toLowerCase()).toContain('data');
+    }
+  });
+
+  it('rebuilds 168h recovery cleanly from restored completedWorkouts including 120h-168h rolling hard sets', () => {
+    const now = new Date();
+    const hoursAgoISO = (hours: number) =>
+      new Date(now.getTime() - hours * 3_600_000).toISOString();
+
+    const heavyRecentChest: CompletedWorkout = {
+      id: 'wk-restore-acute',
+      sourceWorkoutId: 'wk-restore-acute',
+      title: 'Upper Push',
+      completedAt: hoursAgoISO(6),
+      dateISO: getLocalDateISO(now),
+      durationMinutes: 55,
+      totalVolumeLb: 9600,
+      exerciseCount: 1,
+      locationId: 'gym',
+      averageEffort: 9,
+      exercises: [
+        {
+          exerciseId: 'barbell_bench_press',
+          name: 'Barbell Flat Bench Press',
+          trackingType: 'weight_reps',
+          setsCompleted: 6,
+          totalReps: 48,
+          topWeightLb: 200,
+          volumeLb: 9600,
+          effortRating: 9,
+        },
+      ],
+    };
+
+    const window144hChest: CompletedWorkout = {
+      id: 'wk-restore-144h',
+      sourceWorkoutId: 'wk-restore-144h',
+      title: 'Upper Push',
+      completedAt: hoursAgoISO(144), // Inside 168h MRV window, outside 120h acute window
+      dateISO: getLocalDateISO(new Date(now.getTime() - 144 * 3_600_000)),
+      durationMinutes: 60,
+      totalVolumeLb: 19200,
+      exerciseCount: 1,
+      locationId: 'gym',
+      averageEffort: 8,
+      exercises: [
+        {
+          exerciseId: 'barbell_bench_press',
+          name: 'Barbell Flat Bench Press',
+          trackingType: 'weight_reps',
+          setsCompleted: 12,
+          totalReps: 96,
+          topWeightLb: 200,
+          volumeLb: 19200,
+          effortRating: 8,
+        },
+      ],
+    };
+
+    const base = useWorkoutStore.getState();
+    const backup = exportBackupPayload(
+      {
+        plan: base.plan,
+        locationInventory: base.locationInventory,
+        customEquipment: [],
+        progressions: {},
+        activeWorkout: null, // Verify null activeWorkout generates a fresh session from recomputed recovery
+        history: [heavyRecentChest, window144hChest],
+      },
+      now,
+    );
+
+    const parsed = parseAndValidateBackup(serializeBackupJson(backup));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    // Clear history first so store starts completely rested
+    useWorkoutStore.setState({ history: [] });
+    const recomputed = useWorkoutStore.getState().restoreBackup(parsed.payload);
+
+    // 6 recent hard sets + 12 hard sets from 144h ago = 18 hard sets (> 16 MRV threshold -> volume penalty applied)
+    expect(recomputed.muscles.chest.hardSets7d).toBe(18);
+    expect(recomputed.muscles.chest.volumePenaltyPct).toBeGreaterThan(0);
+    expect(recomputed.muscles.chest.readinessPct).toBeLessThan(65);
+    // Untrained quads remain fresh
+    expect(recomputed.muscles.quads.readinessPct).toBeGreaterThan(85);
+    // Fresh activeWorkout generated cleanly when backup activeWorkout was null
+    expect(useWorkoutStore.getState().activeWorkout.exercises.length).toBeGreaterThan(0);
   });
 });
 

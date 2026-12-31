@@ -9,9 +9,11 @@ import type {
   LocationInventoryAssignment,
   LocationResistanceConfig,
   PlanSettings,
+  RecoverySummary,
   RestTimerState,
   SessionFocus,
 } from '@/models/types';
+import type { WorkoutWiseBackupV1 } from '@/utils/backup';
 
 export type MutableLocationId = Exclude<LocationId, 'no_equipment'>;
 
@@ -168,6 +170,7 @@ export interface SyncSlice {
   addCustomEquipment: (locationId: LocationId, label: string) => void;
   removeCustomEquipment: (locationId: LocationId, label: string) => void;
   resetLocationEquipment: (locationId: LocationId) => void;
+  restoreBackup: (payload: WorkoutWiseBackupV1) => RecoverySummary;
   resetDemoData: () => void;
 }
 

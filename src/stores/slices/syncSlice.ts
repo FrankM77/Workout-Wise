@@ -1025,6 +1025,71 @@ export function createSyncSlice(initial: InitialStoreSeed): WorkoutSliceCreator<
       }
     },
 
+    restoreBackup: (payload) => {
+      const { activeUid } = get();
+      const now = new Date();
+      const nowISO = now.toISOString();
+
+      const restoredInventory = payload.data.equipmentInventory;
+      const restoredCustom = payload.data.customEquipment;
+      const restoredHistory = payload.data.completedWorkouts;
+      const restoredProgressions = payload.data.progressions;
+      const restoredReadinessByDate = payload.data.dailyReadinessByDate ?? {};
+
+      // Keep plan.locationEquipment consistent with restored inventory & custom equipment
+      const derivedLocationEquipment =
+        restoredInventory.length > 0
+          ? deriveLocationEquipmentMap(restoredInventory, restoredCustom)
+          : payload.data.plan.locationEquipment;
+
+      const restoredPlan: PlanSettings = {
+        ...payload.data.plan,
+        locationEquipment: derivedLocationEquipment,
+        updatedAt: payload.data.plan.updatedAt ?? nowISO,
+      };
+
+      // Immediately recompute 168h recovery from restored completedWorkouts rather than trusting stale derived data
+      const recomputedRecovery = computeRecoverySummary(
+        restoredHistory,
+        restoredPlan.workoutFormat,
+        now,
+        getDailyReadinessForDate(restoredReadinessByDate, now),
+      );
+
+      const restoredFocusOverride = payload.data.focusOverride ?? null;
+
+      const restoredActiveWorkout =
+        payload.data.activeWorkout ??
+        generateAdaptiveWorkout({
+          plan: restoredPlan,
+          recovery: recomputedRecovery,
+          progressions: restoredProgressions,
+          locationInventory: restoredInventory,
+          customEquipment: restoredCustom,
+          overrideFocus: restoredFocusOverride ?? undefined,
+          now,
+        });
+
+      // Local-only restore: intentionally does NOT silently overwrite Firestore when signed in
+      set({
+        plan: restoredPlan,
+        locationInventory: restoredInventory,
+        customEquipment: restoredCustom,
+        progressions: restoredProgressions,
+        activeWorkout: restoredActiveWorkout,
+        history: restoredHistory,
+        dailyReadinessByDate: restoredReadinessByDate,
+        focusOverride: restoredFocusOverride,
+        hasMoreHistory: false,
+        hasUserCustomizedPlan: true,
+        toastMessage: activeUid
+          ? 'Backup restored locally on this device (cloud data unchanged).'
+          : 'Backup restored to this device.',
+      });
+
+      return recomputedRecovery;
+    },
+
     resetDemoData: () => {
       const fresh = createInitialState();
       set({
