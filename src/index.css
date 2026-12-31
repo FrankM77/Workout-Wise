@@ -83,19 +83,26 @@ input[type='range'].ww-slider::-moz-range-thumb {
 @layer base {
   html {
     color-scheme: dark;
+    min-height: 100dvh;
     background-color: var(--color-bg-canvas);
+    overflow-x: clip;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
   body {
+    min-height: 100dvh;
     -webkit-user-select: none;
     user-select: none;
     -webkit-tap-highlight-color: transparent;
     font-variant-numeric: tabular-nums;
     background-color: var(--color-bg-canvas);
     color: var(--color-text-primary);
-    overflow-x: hidden;
+    overflow-x: clip;
+  }
+
+  #root {
+    min-height: 100dvh;
   }
 
   input,

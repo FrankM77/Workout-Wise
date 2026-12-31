@@ -32,6 +32,8 @@ import {
   completedWorkoutToFirestore,
   customEquipmentToFirestore,
   normalizeTimestampISO,
+  planFromFirestore,
+  planToFirestore,
   shouldAcceptRemoteUpdate,
   stripUndefined,
 } from '@/mappers/firestoreMappers';
@@ -48,6 +50,11 @@ import {
 import { useWorkoutStore } from '@/stores/useWorkoutStore';
 import { getLocalDateISO, parseLocalDateISO } from '@/utils/dateUtils';
 import { calculatePlates } from '@/utils/plateCalc';
+import {
+  acquireScrollLock,
+  getActiveScrollLockCount,
+  resetScrollLock,
+} from '@/utils/scrollLock';
 import { getSyncStatusDisplay } from '@/utils/syncStatusDisplay';
 
 describe('Adaptive Workout Generator', () => {
@@ -1931,6 +1938,445 @@ describe('Stage 3 Sync Audit — 168h Window, locationCapLb & focusOverride Seri
     useWorkoutStore.getState().disconnectCloudAccount();
     useWorkoutStore.getState().resetDemoData();
     expect(useWorkoutStore.getState().focusOverride).toBeNull();
+  });
+});
+
+describe('Active Workout Set Removal & iOS Scroll Lock Cleanup', () => {
+  beforeEach(() => {
+    useWorkoutStore.getState().resetDemoData();
+  });
+
+  it('removes a set, re-indexes set numbers, enforces the minimum-1-set guard, and preserves completedSets-only recovery math', () => {
+    // Pick a weighted exercise with at least 3 sets
+    const store = useWorkoutStore.getState();
+    const target = store.activeWorkout.exercises.find(
+      (ex) => ex.trackingType === 'weight_reps' && ex.sets.length >= 3,
+    );
+    expect(target).toBeDefined();
+    if (!target) return;
+
+    // Normalize target to exactly 3 sets so assertions are exact
+    const threeSets = target.sets.slice(0, 3).map((s, idx) => ({
+      ...s,
+      setNumber: idx + 1,
+      actualReps: 8,
+      actualWeightLb: 135,
+      completed: false,
+      completedAt: undefined,
+    }));
+    useWorkoutStore.setState((state) => ({
+      history: [],
+      activeWorkout: {
+        ...state.activeWorkout,
+        exercises: state.activeWorkout.exercises.map((ex) =>
+          ex.instanceId === target.instanceId
+            ? { ...ex, plannedSets: 3, sets: threeSets }
+            : ex,
+        ),
+      },
+    }));
+
+    // Log Set 1 and Set 2, then remove uncompleted Set 3 -> reduces 3 sets to 2 and marks exercise complete
+    useWorkoutStore.getState().logSet(target.instanceId, 1, 8, 135);
+    useWorkoutStore.getState().logSet(target.instanceId, 2, 8, 135);
+    const removeThird = useWorkoutStore.getState().removeSet(target.instanceId, 3);
+    expect(removeThird).toEqual({ removed: true, allSetsCompleted: true });
+
+    const afterRemoveThird = useWorkoutStore
+      .getState()
+      .activeWorkout.exercises.find((e) => e.instanceId === target.instanceId)!;
+    expect(afterRemoveThird.plannedSets).toBe(2);
+    expect(afterRemoveThird.sets.map((s) => s.setNumber)).toEqual([1, 2]);
+    expect(afterRemoveThird.sets.every((s) => s.completed)).toBe(true);
+
+    // Removing Set 1 leaves 1 set re-indexed as Set 1
+    const removeFirst = useWorkoutStore.getState().removeSet(target.instanceId, 1);
+    expect(removeFirst).toEqual({ removed: true, allSetsCompleted: true });
+
+    const afterRemoveFirst = useWorkoutStore
+      .getState()
+      .activeWorkout.exercises.find((e) => e.instanceId === target.instanceId)!;
+    expect(afterRemoveFirst.plannedSets).toBe(1);
+    expect(afterRemoveFirst.sets.map((s) => s.setNumber)).toEqual([1]);
+
+    // Minimum-1-set guard: cannot remove the final remaining set
+    const blockedRemove = useWorkoutStore.getState().removeSet(target.instanceId, 1);
+    expect(blockedRemove).toEqual({ removed: false, allSetsCompleted: false });
+    const afterBlocked = useWorkoutStore
+      .getState()
+      .activeWorkout.exercises.find((e) => e.instanceId === target.instanceId)!;
+    expect(afterBlocked.sets).toHaveLength(1);
+    expect(afterBlocked.plannedSets).toBe(1);
+
+    // Verify completed workout + recovery math with a clean 3->2 set reduction vs 3 full sets
+    useWorkoutStore.getState().resetDemoData();
+    const freshTarget = useWorkoutStore
+      .getState()
+      .activeWorkout.exercises.find(
+        (ex) => ex.trackingType === 'weight_reps' && ex.sets.length >= 3,
+      )!;
+    const baseSets = freshTarget.sets.slice(0, 3).map((s, idx) => ({
+      ...s,
+      setNumber: idx + 1,
+      actualReps: 10,
+      actualWeightLb: 100,
+      completed: false,
+      completedAt: undefined,
+    }));
+    useWorkoutStore.setState((state) => ({
+      history: [],
+      activeWorkout: {
+        ...state.activeWorkout,
+        exercises: state.activeWorkout.exercises.map((ex) =>
+          ex.instanceId === freshTarget.instanceId
+            ? { ...ex, plannedSets: 3, sets: baseSets }
+            : ex,
+        ),
+      },
+    }));
+
+    // Log 2 sets, remove uncompleted 3rd set, submit effort, complete workout
+    useWorkoutStore.getState().logSet(freshTarget.instanceId, 1, 10, 100);
+    useWorkoutStore.getState().logSet(freshTarget.instanceId, 2, 10, 100);
+    useWorkoutStore.getState().removeSet(freshTarget.instanceId, 3);
+    useWorkoutStore.getState().submitExerciseEffort(freshTarget.instanceId, 8);
+    const savedTwoSets = useWorkoutStore.getState().completeWorkout();
+
+    expect(savedTwoSets).not.toBeNull();
+    expect(savedTwoSets!.exercises).toHaveLength(1);
+    expect(savedTwoSets!.exercises[0].setsCompleted).toBe(2);
+    expect(savedTwoSets!.exercises[0].completedSets?.map((s) => s.setNumber)).toEqual([1, 2]);
+    expect(savedTwoSets!.totalVolumeLb).toBe(2000);
+
+    // Compare recovery readiness: 2 completed sets must create less primary fatigue than 3 completed sets
+    const def = EXERCISE_MAP[freshTarget.exerciseId];
+    const primaryMuscle = def.primaryMuscles[0];
+    const now = new Date(savedTwoSets!.completedAt);
+    const twoSetRecovery = computeRecoverySummary([savedTwoSets!], 'full_body', now);
+    const threeSetWorkout: CompletedWorkout = {
+      ...savedTwoSets!,
+      id: 'wk-three-sets-compare',
+      exercises: [
+        {
+          ...savedTwoSets!.exercises[0],
+          setsCompleted: 3,
+          totalReps: 30,
+          volumeLb: 3000,
+          completedSets: [
+            ...savedTwoSets!.exercises[0].completedSets!,
+            {
+              setNumber: 3,
+              actualReps: 10,
+              actualWeightLb: 100,
+              completed: true,
+              completedAt: savedTwoSets!.completedAt,
+            },
+          ],
+        },
+      ],
+    };
+    const threeSetRecovery = computeRecoverySummary([threeSetWorkout], 'full_body', now);
+    expect(twoSetRecovery.muscles[primaryMuscle].readinessPct).toBeGreaterThan(
+      threeSetRecovery.muscles[primaryMuscle].readinessPct,
+    );
+  });
+
+  it('ref-counts overlapping modal scroll locks and clears overflow even when modals close out of order', () => {
+    const makeStyle = () => {
+      const store: Record<string, string> = {};
+      return {
+        get overflow() {
+          return store.overflow ?? '';
+        },
+        set overflow(val: string) {
+          store.overflow = val;
+        },
+        removeProperty(prop: string) {
+          delete store[prop];
+        },
+      };
+    };
+
+    const mockDoc = {
+      documentElement: { style: makeStyle() },
+      body: { style: makeStyle() },
+    };
+
+    const originalDoc = globalThis.document;
+    Object.defineProperty(globalThis, 'document', {
+      value: mockDoc,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      resetScrollLock();
+      expect(getActiveScrollLockCount()).toBe(0);
+
+      // Simulate DailyReadinessSheet opening -> ExerciseLogModal opening before first finishes closing
+      const releaseSheetA = acquireScrollLock();
+      expect(getActiveScrollLockCount()).toBe(1);
+      expect(mockDoc.body.style.overflow).toBe('hidden');
+      expect(mockDoc.documentElement.style.overflow).toBe('hidden');
+
+      const releaseSheetB = acquireScrollLock();
+      expect(getActiveScrollLockCount()).toBe(2);
+
+      // Close Sheet A first (FIFO out-of-order) -> scroll remains locked for Sheet B
+      releaseSheetA();
+      // Idempotent second release must not underflow
+      releaseSheetA();
+      expect(getActiveScrollLockCount()).toBe(1);
+      expect(mockDoc.body.style.overflow).toBe('hidden');
+
+      // Close Sheet B -> overflow strictly cleared on both html & body (never stuck at 'hidden')
+      releaseSheetB();
+      expect(getActiveScrollLockCount()).toBe(0);
+      expect(mockDoc.body.style.overflow).toBe('');
+      expect(mockDoc.documentElement.style.overflow).toBe('');
+    } finally {
+      resetScrollLock();
+      Object.defineProperty(globalThis, 'document', {
+        value: originalDoc,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+});
+
+describe('Replace Exercise (In-Place Swap, Progression/Cap Seeding & Guards)', () => {
+  beforeEach(() => {
+    useWorkoutStore.getState().resetDemoData();
+  });
+
+  it('swaps an exercise in place, preserves set count, seeds progression + locationCapLb, and leaves history/recovery untouched', () => {
+    const fixedNow = new Date('2026-12-30T12:00:00.000Z');
+    const historyBefore = useWorkoutStore.getState().history;
+    const recoveryBefore = computeRecoverySummary(historyBefore, 'full_body', fixedNow);
+
+    // Put active workout in Hotel with a 50 lb dumbbell cap and a saved 65 lb baseline on db_floor_press
+    const hotelDbAssignment: LocationInventoryAssignment = {
+      id: makeAssignmentId('hotel', 'standard', 'dumbbells'),
+      locationId: 'hotel',
+      equipmentType: 'standard',
+      equipmentId: 'dumbbells',
+      resistanceConfig: {
+        kind: 'weights_lb',
+        weightsLb: [10, 20, 30, 40, 50],
+        minWeightLb: 10,
+        maxWeightLb: 50,
+      },
+      assignedAt: fixedNow.toISOString(),
+      updatedAt: fixedNow.toISOString(),
+    };
+
+    useWorkoutStore.getState().setActiveLocation('hotel');
+    const workout = useWorkoutStore.getState().activeWorkout;
+    const slotIdx = workout.exercises.findIndex((e) => e.exerciseId !== 'db_floor_press');
+    expect(slotIdx).toBeGreaterThanOrEqual(0);
+    const original = workout.exercises[slotIdx];
+    const originalSetCount = original.sets.length;
+
+    useWorkoutStore.setState((state) => ({
+      locationInventory: [
+        ...state.locationInventory.filter((a) => a.id !== hotelDbAssignment.id),
+        hotelDbAssignment,
+      ],
+      progressions: {
+        ...state.progressions,
+        db_floor_press: {
+          exerciseId: 'db_floor_press',
+          recommendedWeightLb: 65,
+          recommendedReps: 10,
+          lastEffort: 7,
+          lastPerformedAt: fixedNow.toISOString(),
+          lastNote: 'Gym 65 lb baseline.',
+        },
+      },
+    }));
+
+    const result = useWorkoutStore
+      .getState()
+      .replaceExercise(original.instanceId, 'db_floor_press');
+    expect(result).toEqual({ replaced: true });
+
+    const afterState = useWorkoutStore.getState();
+    const swapped = afterState.activeWorkout.exercises[slotIdx];
+    // Swapped in place at exact index and instanceId, preserving set count
+    expect(swapped.instanceId).toBe(original.instanceId);
+    expect(swapped.exerciseId).toBe('db_floor_press');
+    expect(swapped.name).toBe('Dumbbell Floor Press');
+    expect(swapped.plannedSets).toBe(originalSetCount);
+    expect(swapped.sets).toHaveLength(originalSetCount);
+    expect(swapped.sets.map((s) => s.setNumber)).toEqual(
+      Array.from({ length: originalSetCount }, (_, i) => i + 1),
+    );
+    expect(swapped.sets.every((s) => !s.completed)).toBe(true);
+
+    // Seeded reps from progression (10) and weight capped by Hotel inventory (50 lb < 65 lb)
+    expect(swapped.targetReps).toBe(10);
+    expect(swapped.targetWeightLb).toBe(50);
+    expect(swapped.locationCapLb).toBe(50);
+    expect(swapped.sets[0].actualReps).toBe(10);
+    expect(swapped.sets[0].actualWeightLb).toBe(50);
+    expect(swapped.adaptationNote).toContain('50 lb');
+    expect(swapped.adaptationNote).toContain('Gym 65 lb baseline.');
+
+    // Completed history and 168h recovery are completely untouched until workout completion
+    expect(afterState.history).toEqual(historyBefore);
+    const recoveryAfter = computeRecoverySummary(afterState.history, 'full_body', fixedNow);
+    expect(recoveryAfter.overallScore).toBe(recoveryBefore.overallScore);
+    expect(recoveryAfter.muscles.chest.readinessPct).toBe(
+      recoveryBefore.muscles.chest.readinessPct,
+    );
+  });
+
+  it('guards against silently replacing an exercise that already has completed sets', () => {
+    const workout = useWorkoutStore.getState().activeWorkout;
+    const target = workout.exercises.find((e) => e.exerciseId !== 'barbell_bench_press')!;
+    const replacementId =
+      target.exerciseId === 'tempo_pushups' ? 'db_floor_press' : 'tempo_pushups';
+
+    // Log Set 1 so the exercise now has completed work
+    useWorkoutStore.getState().logSet(target.instanceId, 1, 8, 100);
+
+    const blocked = useWorkoutStore
+      .getState()
+      .replaceExercise(target.instanceId, replacementId);
+    expect(blocked).toEqual({ replaced: false, reason: 'has_completed_sets' });
+
+    // Original exercise and its logged Set 1 remain intact
+    const current = useWorkoutStore
+      .getState()
+      .activeWorkout.exercises.find((e) => e.instanceId === target.instanceId)!;
+    expect(current.exerciseId).toBe(target.exerciseId);
+    expect(current.sets[0].completed).toBe(true);
+    expect(current.sets[0].actualReps).toBe(8);
+
+    // Same-exercise swap is also a safe no-op
+    const freshEx = useWorkoutStore
+      .getState()
+      .activeWorkout.exercises.find((e) => !e.sets.some((s) => s.completed))!;
+    expect(
+      useWorkoutStore.getState().replaceExercise(freshEx.instanceId, freshEx.exerciseId),
+    ).toEqual({ replaced: false, reason: 'same_exercise' });
+  });
+
+  it('persists PlanView slot replacement across Start Workout check-in, subsequent sessions, and Firestore mappers while keeping no_equipment safe', () => {
+    const fixedNow = new Date('2026-12-30T15:00:00.000Z');
+    useWorkoutStore.getState().regenerateWorkout('Upper Push');
+    const initialWorkout = useWorkoutStore.getState().activeWorkout;
+    const historyBefore = useWorkoutStore.getState().history;
+
+    // Pick slot 1 and seed a distinct progression baseline on db_incline_press
+    const slotIndex = 1;
+    const replacementId =
+      initialWorkout.exercises[slotIndex].exerciseId === 'db_incline_press'
+        ? 'cable_chest_press'
+        : 'db_incline_press';
+    const expectedWeight = replacementId === 'db_incline_press' ? 75 : 55;
+
+    useWorkoutStore.setState((state) => ({
+      progressions: {
+        ...state.progressions,
+        [replacementId]: {
+          exerciseId: replacementId,
+          recommendedWeightLb: expectedWeight,
+          recommendedReps: 11,
+          lastEffort: 7,
+          lastPerformedAt: fixedNow.toISOString(),
+          lastNote: `Saved ${expectedWeight} lb baseline.`,
+        },
+      },
+    }));
+
+    // Replace slot in PlanView
+    const planSwap = useWorkoutStore.getState().replacePlanExercise(slotIndex, replacementId);
+    expect(planSwap).toEqual({ replaced: true });
+
+    const afterPlanSwap = useWorkoutStore.getState();
+    expect(afterPlanSwap.plan.exerciseSlotOverrides?.['Upper Push']?.[String(slotIndex)]).toBe(
+      replacementId,
+    );
+    expect(afterPlanSwap.activeWorkout.exercises[slotIndex].exerciseId).toBe(replacementId);
+    expect(afterPlanSwap.activeWorkout.exercises[slotIndex].targetWeightLb).toBe(expectedWeight);
+    expect(afterPlanSwap.activeWorkout.exercises[slotIndex].targetReps).toBe(11);
+    expect(afterPlanSwap.history).toEqual(historyBefore);
+
+    // Round-trip PlanSettings with exerciseSlotOverrides through Firestore mappers
+    const serializedPlan = planToFirestore(afterPlanSwap.plan);
+    const deserializedPlan = planFromFirestore(serializedPlan);
+    expect(deserializedPlan.exerciseSlotOverrides?.['Upper Push']?.[String(slotIndex)]).toBe(
+      replacementId,
+    );
+
+    // Start Workout via pre-workout readiness check-in MUST preserve the PlanView replacement & progression
+    useWorkoutStore
+      .getState()
+      .setDailyReadinessRating(4, getLocalDateISO(), { startSession: true });
+    const startedWorkout = useWorkoutStore.getState().activeWorkout;
+    expect(startedWorkout.startedAt).not.toBeNull();
+    expect(startedWorkout.exercises[slotIndex].exerciseId).toBe(replacementId);
+    expect(startedWorkout.exercises[slotIndex].targetWeightLb).toBe(expectedWeight);
+    expect(startedWorkout.exercises[slotIndex].targetReps).toBe(11);
+
+    // Subsequent Upper Push generation also preserves the pinned slot and progressions lookup
+    const subsequent = generateAdaptiveWorkout({
+      plan: deserializedPlan,
+      recovery: computeRecoverySummary([], 'push_pull_legs', fixedNow),
+      progressions: useWorkoutStore.getState().progressions,
+      locationInventory: useWorkoutStore.getState().locationInventory,
+      overrideFocus: 'Upper Push',
+      now: fixedNow,
+    });
+    expect(subsequent.exercises[slotIndex].exerciseId).toBe(replacementId);
+    expect(subsequent.exercises[slotIndex].targetWeightLb).toBe(expectedWeight);
+
+    // Under no_equipment, incompatible gym overrides are safely ignored (pure bodyweight invariant preserved)
+    const noEquipWorkout = generateAdaptiveWorkout({
+      plan: { ...deserializedPlan, activeLocation: 'no_equipment' },
+      recovery: computeRecoverySummary([], 'push_pull_legs', fixedNow),
+      progressions: useWorkoutStore.getState().progressions,
+      overrideFocus: 'Upper Push',
+      now: fixedNow,
+    });
+    for (const ex of noEquipWorkout.exercises) {
+      const def = EXERCISE_MAP[ex.exerciseId];
+      expect(
+        def.requiredEquipment.length === 0 ||
+          (def.requiredEquipment.length === 1 && def.requiredEquipment[0] === 'bodyweight'),
+      ).toBe(true);
+    }
+
+    // Completed-sets guard also blocks replacePlanExercise once a set is logged in that slot
+    useWorkoutStore
+      .getState()
+      .logSet(startedWorkout.exercises[slotIndex].instanceId, 1, 11, expectedWeight);
+    expect(useWorkoutStore.getState().replacePlanExercise(slotIndex, 'tempo_pushups')).toEqual({
+      replaced: false,
+      reason: 'has_completed_sets',
+    });
+  });
+
+  it('preserves pre-start mid-session replaceExercise swaps across the pre-workout readiness check-in', () => {
+    useWorkoutStore.getState().regenerateWorkout('Upper Push');
+    const workout = useWorkoutStore.getState().activeWorkout;
+    const slotIdx = 1;
+    const original = workout.exercises[slotIdx];
+    const swapId =
+      original.exerciseId === 'db_floor_press' ? 'tempo_pushups' : 'db_floor_press';
+
+    const swapRes = useWorkoutStore.getState().replaceExercise(original.instanceId, swapId);
+    expect(swapRes).toEqual({ replaced: true });
+
+    // Launching session through DailyReadinessSheet check-in keeps the pre-start swap intact
+    useWorkoutStore
+      .getState()
+      .setDailyReadinessRating(3, getLocalDateISO(), { startSession: true });
+    const started = useWorkoutStore.getState().activeWorkout;
+    expect(started.startedAt).not.toBeNull();
+    expect(started.exercises[slotIdx].exerciseId).toBe(swapId);
   });
 });
 

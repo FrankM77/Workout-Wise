@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -24,6 +24,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { useWorkoutStore } from '@/stores/useWorkoutStore';
 import { formatDurationCompact } from '@/utils/dateUtils';
 import { triggerHaptic } from '@/utils/haptics';
+import { acquireScrollLock } from '@/utils/scrollLock';
 
 type HowToTab = 'instructions' | 'target' | 'equipment';
 
@@ -48,13 +49,20 @@ export function ExerciseHowToModal({ definition, onClose }: ExerciseHowToModalPr
   const [isPlayingPhases, setIsPlayingPhases] = useState(true);
   const [phaseIdx, setPhaseIdx] = useState(0);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
+    const releaseScrollLock = acquireScrollLock();
     window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [onClose]);
+    return () => {
+      releaseScrollLock();
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, []);
 
   useEffect(() => {
     if (!isPlayingPhases || embedRequested) return;
@@ -71,7 +79,7 @@ export function ExerciseHowToModal({ definition, onClose }: ExerciseHowToModalPr
 
   return (
     <div
-      className="fixed inset-0 z-[55] flex flex-col bg-canvas text-white overflow-y-auto"
+      className="fixed inset-0 z-[55] flex min-h-[100dvh] flex-col bg-canvas text-white overflow-y-auto overscroll-contain"
       role="dialog"
       aria-modal="true"
       aria-label={`How-to: ${definition.name}`}

@@ -1,15 +1,18 @@
+import { EXERCISE_MAP } from '@/data/exercises';
 import { computeRecoverySummary } from '@/engine/recoveryEngine';
-import { generateAdaptiveWorkout } from '@/engine/workoutGenerator';
+import { buildWorkoutExercise, generateAdaptiveWorkout } from '@/engine/workoutGenerator';
 import { buildDerivedRecoverySnapshot } from '@/mappers/firestoreMappers';
 import type {
   ActiveWorkout,
   CompletedSetRecord,
   CompletedWorkout,
   CompletedWorkoutExercise,
+  PlanSettings,
 } from '@/models/types';
 import {
   commitCompletedWorkoutBatch,
   saveActiveWorkoutToCloud,
+  savePlanToCloud,
 } from '@/services/workoutSyncService';
 import {
   DEFAULT_REST_TIMER,
@@ -154,6 +157,249 @@ export function createSessionSlice(
       }
 
       return { allSetsCompleted };
+    },
+
+    removeSet: (instanceId, setNumber) => {
+      const active = get().activeWorkout;
+      const target = active.exercises.find((ex) => ex.instanceId === instanceId);
+      if (!target || target.sets.length <= 1) {
+        return { removed: false, allSetsCompleted: false };
+      }
+      if (!target.sets.some((s) => s.setNumber === setNumber)) {
+        return { removed: false, allSetsCompleted: false };
+      }
+
+      let allSetsCompleted = false;
+      const nowISO = new Date().toISOString();
+
+      const exercises = active.exercises.map((ex) => {
+        if (ex.instanceId !== instanceId) return ex;
+        const remaining = ex.sets
+          .filter((s) => s.setNumber !== setNumber)
+          .map((s, idx) => ({ ...s, setNumber: idx + 1 }));
+        allSetsCompleted = remaining.length > 0 && remaining.every((s) => s.completed);
+        return {
+          ...ex,
+          plannedSets: remaining.length,
+          sets: remaining,
+        };
+      });
+
+      const updatedWorkout: ActiveWorkout = {
+        ...active,
+        updatedAt: nowISO,
+        exercises,
+      };
+
+      set({ activeWorkout: updatedWorkout });
+
+      const uid = get().activeUid;
+      if (uid) {
+        runCloudWrite(() => saveActiveWorkoutToCloud(uid, updatedWorkout));
+      }
+
+      return { removed: true, allSetsCompleted };
+    },
+
+    replaceExercise: (instanceId, newExerciseId, options) => {
+      const { activeWorkout, plan, progressions, locationInventory, activeUid } = get();
+      const targetIndex = activeWorkout.exercises.findIndex((ex) => ex.instanceId === instanceId);
+      if (targetIndex === -1) {
+        return { replaced: false, reason: 'not_found' };
+      }
+
+      const existing = activeWorkout.exercises[targetIndex];
+      const nextDef = EXERCISE_MAP[newExerciseId];
+      if (!nextDef) {
+        return { replaced: false, reason: 'not_found' };
+      }
+      if (existing.exerciseId === newExerciseId) {
+        return { replaced: false, reason: 'same_exercise' };
+      }
+
+      const hasCompletedSets = existing.sets.some((s) => s.completed);
+      if (hasCompletedSets && !options?.allowDiscardCompleted) {
+        return { replaced: false, reason: 'has_completed_sets' };
+      }
+
+      const nowISO = new Date().toISOString();
+      const replacement = {
+        ...buildWorkoutExercise({
+          exercise: nextDef,
+          plan,
+          progressions,
+          locationId: activeWorkout.locationId,
+          locationInventory,
+          plannedSetsOverride: Math.max(1, existing.sets.length),
+          instanceId: existing.instanceId,
+        }),
+        isCustomSwap: true,
+      };
+
+      const exercises = activeWorkout.exercises.map((ex, idx) =>
+        idx === targetIndex ? replacement : ex,
+      );
+
+      const updatedWorkout: ActiveWorkout = {
+        ...activeWorkout,
+        updatedAt: nowISO,
+        exercises,
+      };
+
+      set({
+        activeWorkout: updatedWorkout,
+        toastMessage: `Swapped in ${nextDef.name}.`,
+      });
+
+      if (activeUid) {
+        runCloudWrite(() => saveActiveWorkoutToCloud(activeUid, updatedWorkout));
+      }
+
+      return { replaced: true };
+    },
+
+    replacePlanExercise: (slotIndex, newExerciseId) => {
+      const { activeWorkout, plan, progressions, locationInventory, activeUid } = get();
+      if (slotIndex < 0 || slotIndex >= activeWorkout.exercises.length) {
+        return { replaced: false, reason: 'not_found' };
+      }
+
+      const existing = activeWorkout.exercises[slotIndex];
+      const nextDef = EXERCISE_MAP[newExerciseId];
+      if (!nextDef) {
+        return { replaced: false, reason: 'not_found' };
+      }
+      if (existing.exerciseId === newExerciseId) {
+        return { replaced: false, reason: 'same_exercise' };
+      }
+
+      if (existing.sets.some((s) => s.completed)) {
+        return { replaced: false, reason: 'has_completed_sets' };
+      }
+
+      const nowISO = new Date().toISOString();
+      const focus = activeWorkout.title;
+      const nextFocusOverrides: Record<string, string> = {
+        ...(plan.exerciseSlotOverrides?.[focus] ?? {}),
+        [String(slotIndex)]: newExerciseId,
+      };
+      const nextPlan: PlanSettings = {
+        ...plan,
+        exerciseSlotOverrides: {
+          ...(plan.exerciseSlotOverrides ?? {}),
+          [focus]: nextFocusOverrides,
+        },
+        updatedAt: nowISO,
+      };
+
+      const replacement = buildWorkoutExercise({
+        exercise: nextDef,
+        plan: nextPlan,
+        progressions,
+        locationId: activeWorkout.locationId,
+        locationInventory,
+        plannedSetsOverride: Math.max(1, existing.sets.length),
+        instanceId: existing.instanceId,
+      });
+
+      const exercises = activeWorkout.exercises.map((ex, idx) =>
+        idx === slotIndex ? replacement : ex,
+      );
+
+      const updatedWorkout: ActiveWorkout = {
+        ...activeWorkout,
+        updatedAt: nowISO,
+        exercises,
+      };
+
+      set({
+        plan: nextPlan,
+        hasUserCustomizedPlan: true,
+        activeWorkout: updatedWorkout,
+        toastMessage: `Updated ${focus} plan slot to ${nextDef.name}.`,
+      });
+
+      if (activeUid) {
+        runCloudWrite(async () => {
+          await savePlanToCloud(activeUid, nextPlan);
+          await saveActiveWorkoutToCloud(activeUid, updatedWorkout);
+        });
+      }
+
+      return { replaced: true };
+    },
+
+    clearPlanExerciseOverrides: (focus) => {
+      const {
+        plan,
+        history,
+        progressions,
+        variationSeed,
+        locationInventory,
+        customEquipment,
+        dailyReadinessByDate,
+        focusOverride,
+        activeWorkout,
+        activeUid,
+      } = get();
+
+      const currentOverrides = plan.exerciseSlotOverrides;
+      if (!currentOverrides) return;
+
+      const nowISO = new Date().toISOString();
+      const nextOverrides = { ...currentOverrides };
+      if (focus) {
+        delete nextOverrides[focus];
+      } else {
+        for (const key of Object.keys(nextOverrides)) {
+          delete nextOverrides[key as keyof typeof nextOverrides];
+        }
+      }
+
+      const hasRemaining = Object.keys(nextOverrides).length > 0;
+      const nextPlan: PlanSettings = {
+        ...plan,
+        exerciseSlotOverrides: hasRemaining ? nextOverrides : undefined,
+        updatedAt: nowISO,
+      };
+
+      const hasLoggedWork =
+        Boolean(activeWorkout.startedAt) ||
+        activeWorkout.exercises.some((ex) => ex.sets.some((s) => s.completed));
+
+      let nextWorkout = activeWorkout;
+      if (!hasLoggedWork) {
+        const recovery = computeRecoverySummary(
+          history,
+          nextPlan.workoutFormat,
+          new Date(),
+          getDailyReadinessForDate(dailyReadinessByDate),
+        );
+        nextWorkout = generateAdaptiveWorkout({
+          plan: nextPlan,
+          recovery,
+          progressions,
+          locationInventory,
+          customEquipment,
+          overrideFocus: focusOverride ?? undefined,
+          variationSeed,
+        });
+      }
+
+      set({
+        plan: nextPlan,
+        activeWorkout: nextWorkout,
+        toastMessage: 'Restored adaptive exercise lineup.',
+      });
+
+      if (activeUid) {
+        runCloudWrite(async () => {
+          await savePlanToCloud(activeUid, nextPlan);
+          if (!hasLoggedWork) {
+            await saveActiveWorkoutToCloud(activeUid, nextWorkout);
+          }
+        });
+      }
     },
 
     toggleSetCompleteQuick: (instanceId) => {

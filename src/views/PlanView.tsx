@@ -1,9 +1,11 @@
 import { CustomEquipmentModal } from '@/components/modals/CustomEquipmentModal';
 import { LocationResistanceModal } from '@/components/modals/LocationResistanceModal';
 import { ProgressionRulesModal } from '@/components/modals/ProgressionRulesModal';
+import { ReplaceExerciseSheet } from '@/components/modals/ReplaceExerciseSheet';
 import { AccountSyncCard } from '@/views/plan/AccountSyncCard';
 import { EquipmentInventoryCard } from '@/views/plan/EquipmentInventoryCard';
 import { GoalsLimitationsCard } from '@/views/plan/GoalsLimitationsCard';
+import { PlanLineupCard } from '@/views/plan/PlanLineupCard';
 import { PlanPickerSheets } from '@/views/plan/PlanPickerSheets';
 import { TrainingPreferencesCard } from '@/views/plan/TrainingPreferencesCard';
 import { usePlanViewState } from '@/views/plan/usePlanViewState';
@@ -37,6 +39,13 @@ export function PlanView() {
           limitations={state.plan.limitations}
           onOpenGoalPicker={() => state.setActivePicker('goal')}
           onOpenLimitationsPicker={() => state.setActivePicker('limitations')}
+        />
+
+        <PlanLineupCard
+          activeWorkout={state.activeWorkout}
+          focusOverrides={state.plan.exerciseSlotOverrides?.[state.activeWorkout.title]}
+          onOpenReplaceSlot={state.openReplaceSlot}
+          onClearOverrides={state.clearPlanExerciseOverrides}
         />
 
         <EquipmentInventoryCard
@@ -108,6 +117,18 @@ export function PlanView() {
         isOpen={state.rulesModalOpen}
         onClose={() => state.setRulesModalOpen(false)}
       />
+
+      {state.replacingSlot && (
+        <ReplaceExerciseSheet
+          isOpen
+          currentExercise={state.replacingSlot.exercise}
+          activeExerciseIds={state.activeWorkout.exercises.map((e) => e.exerciseId)}
+          locationId={state.activeWorkout.locationId}
+          subtitle={`Updates your ${state.activeWorkout.title} plan slot & future sessions`}
+          onSelect={state.handleSelectPlanReplacement}
+          onClose={() => state.setReplacingSlot(null)}
+        />
+      )}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
   ArrowRight,
   Check,
   Disc,
@@ -8,9 +9,11 @@ import {
   Plus,
   Sparkles,
   Timer,
+  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import { ExerciseHowToModal } from '@/components/modals/ExerciseHowToModal';
+import { ReplaceExerciseSheet } from '@/components/modals/ReplaceExerciseSheet';
 import { BottomSheet } from '@/components/ui/BottomSheet';
 import { ExerciseThumbnail } from '@/components/ui/ExerciseThumbnail';
 import { getExerciseById } from '@/data/exercises';
@@ -46,7 +49,10 @@ export function ExerciseLogModal({
   onAdvanceNext,
   onClose,
 }: ExerciseLogModalProps) {
+  const activeWorkoutExercises = useWorkoutStore((s) => s.activeWorkout.exercises);
   const logSet = useWorkoutStore((s) => s.logSet);
+  const removeSet = useWorkoutStore((s) => s.removeSet);
+  const replaceExercise = useWorkoutStore((s) => s.replaceExercise);
   const submitExerciseEffort = useWorkoutStore((s) => s.submitExerciseEffort);
   const openRestTimer = useWorkoutStore((s) => s.openRestTimer);
   const startRestTimer = useWorkoutStore((s) => s.startRestTimer);
@@ -58,11 +64,13 @@ export function ExerciseLogModal({
   const curatedVideo = definition ? (definition.videoRef ?? getCuratedVideoRef(definition.id)) : undefined;
   const firstUncompleted = exercise.sets.find((s) => !s.completed);
   const allCompleted = exercise.sets.every((s) => s.completed);
+  const hasCompletedSets = exercise.sets.some((s) => s.completed);
 
   const [mode, setMode] = useState<ModalMode>(
     allCompleted && exercise.effortRating === null ? 'effort' : 'log',
   );
   const [howToOpen, setHowToOpen] = useState(false);
+  const [replaceOpen, setReplaceOpen] = useState(false);
   const [activeSetNum, setActiveSetNum] = useState<number>(
     firstUncompleted?.setNumber ?? exercise.sets[exercise.sets.length - 1]?.setNumber ?? 1,
   );
@@ -77,16 +85,23 @@ export function ExerciseLogModal({
   );
   const [effortValue, setEffortValue] = useState<number>(exercise.effortRating ?? 8);
 
-  // Reset modal internal state if user advances seamlessly to the next exercise
+  // Reset modal internal state if user advances to the next exercise or replaces in place
   useEffect(() => {
     const nextPending = exercise.sets.find((s) => !s.completed);
     const isDone = exercise.sets.every((s) => s.completed);
+    const nextSetNum =
+      nextPending?.setNumber ?? exercise.sets[exercise.sets.length - 1]?.setNumber ?? 1;
+    const nextActiveSet =
+      exercise.sets.find((s) => s.setNumber === nextSetNum) ?? exercise.sets[0];
     setMode(isDone && exercise.effortRating === null ? 'effort' : 'log');
     setHowToOpen(false);
-    setActiveSetNum(nextPending?.setNumber ?? exercise.sets[exercise.sets.length - 1]?.setNumber ?? 1);
+    setReplaceOpen(false);
+    setActiveSetNum(nextSetNum);
+    setRepsInput(nextActiveSet?.actualReps ?? exercise.targetReps);
+    setWeightInput(nextActiveSet?.actualWeightLb ?? exercise.targetWeightLb);
     setEffortValue(exercise.effortRating ?? 8);
     setLastLoggedSummary(null);
-  }, [exercise.instanceId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [exercise.instanceId, exercise.exerciseId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const activeSetReps = activeSet?.actualReps;
   const activeSetWeight = activeSet?.actualWeightLb;
@@ -141,6 +156,39 @@ export function ExerciseLogModal({
     }
   };
 
+  const handleRemoveSet = (setNumber: number) => {
+    if (exercise.sets.length <= 1) return;
+    triggerHaptic('light');
+    const remainingBeforeReindex = exercise.sets.filter((s) => s.setNumber !== setNumber);
+    const result = removeSet(exercise.instanceId, setNumber);
+    if (!result.removed) return;
+
+    const nextLength = remainingBeforeReindex.length;
+    if (result.allSetsCompleted && exercise.effortRating === null) {
+      triggerHaptic('success');
+      setActiveSetNum(nextLength);
+      setMode('effort');
+      return;
+    }
+
+    if (setNumber < activeSetNum) {
+      setActiveSetNum((prev) => Math.max(1, prev - 1));
+    } else if (setNumber === activeSetNum) {
+      const reindexed = remainingBeforeReindex.map((s, idx) => ({ ...s, setNumber: idx + 1 }));
+      const nextIncomplete = reindexed.find((s) => !s.completed);
+      setActiveSetNum(nextIncomplete?.setNumber ?? Math.min(activeSetNum, nextLength));
+    } else if (activeSetNum > nextLength) {
+      setActiveSetNum(nextLength);
+    }
+  };
+
+  const handleReplaceExercise = (newExerciseId: string) => {
+    const result = replaceExercise(exercise.instanceId, newExerciseId);
+    if (result.replaced) {
+      setReplaceOpen(false);
+    }
+  };
+
   const handleSaveEffort = (advance: boolean) => {
     triggerHaptic('success');
     submitExerciseEffort(exercise.instanceId, effortValue);
@@ -154,76 +202,168 @@ export function ExerciseLogModal({
   const sheetTitle = mode === 'effort' ? 'Set Complete' : 'Log Set';
   const sliderPct = (effortValue / 10) * 100;
 
+  const handleSheetClose = () => {
+    if (howToOpen) {
+      setHowToOpen(false);
+      return;
+    }
+    if (replaceOpen) {
+      setReplaceOpen(false);
+      return;
+    }
+    onClose();
+  };
+
   return (
     <>
-      <BottomSheet isOpen onClose={onClose} title={sheetTitle}>
+      <BottomSheet isOpen onClose={handleSheetClose} title={sheetTitle}>
         {/* ===================== MODE 1: LOG SET ===================== */}
         {mode === 'log' && (
           <div className="space-y-4">
-            {/* Compact Preview Strip + Exercise Name + Clear How-To Action (keeps logging controls high) */}
-            <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/[0.07] bg-surface-subtle p-2.5">
-              <div className="flex items-center gap-3 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic('light');
-                    setHowToOpen(true);
-                  }}
-                  aria-label={`Open How-To video and instructions for ${exercise.name}`}
-                  className="relative shrink-0 group"
-                >
-                  <ExerciseThumbnail visual={exercise.visual} size="sm" />
-                  <span className="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-coral text-white shadow-sm">
-                    <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                  </span>
-                </button>
-                <div className="min-w-0">
-                  <h3 className="text-[15.5px] font-semibold text-white truncate">
-                    {exercise.name}
-                  </h3>
-                  <p className="text-[12.5px] text-lavender tabular-nums">
-                    Set {activeSetNum} of {exercise.sets.length}
-                    {curatedVideo ? ` · ${curatedVideo.duration} guide` : ''}
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('light');
-                  setHowToOpen(true);
-                }}
-                className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-surface-elevated px-3.5 py-1.5 text-[13px] font-medium text-white hover:border-coral/50 active:scale-95 transition"
-              >
-                <PlayCircle className="h-4 w-4 text-coral" aria-hidden="true" />
-                <span>How-To</span>
-              </button>
-            </div>
-
-            {/* Per-Set Selector Pills */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
-              {exercise.sets.map((s) => {
-                const isCurrent = s.setNumber === activeSetNum;
-                return (
+            {/* Compact Preview Strip + Exercise Name + How-To & Replace Actions */}
+            <div className="space-y-2.5 rounded-2xl border border-white/[0.07] bg-surface-subtle p-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
                   <button
-                    key={s.setNumber}
                     type="button"
                     onClick={() => {
                       triggerHaptic('light');
-                      setActiveSetNum(s.setNumber);
+                      setHowToOpen(true);
                     }}
-                    className={`flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                    aria-label={`Open How-To video and instructions for ${exercise.name}`}
+                    className="relative shrink-0 group"
+                  >
+                    <ExerciseThumbnail visual={exercise.visual} size="sm" />
+                    <span className="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-coral text-white shadow-sm">
+                      <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                    </span>
+                  </button>
+                  <div className="min-w-0">
+                    <h3 className="text-[15.5px] font-semibold text-white truncate">
+                      {exercise.name}
+                    </h3>
+                    <p className="text-[12.5px] text-lavender tabular-nums">
+                      Set {activeSetNum} of {exercise.sets.length}
+                      {curatedVideo ? ` · ${curatedVideo.duration} guide` : ''}
+                    </p>
+                  </div>
+                </div>
+
+                {hasCompletedSets && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setHowToOpen(true);
+                    }}
+                    className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-surface-elevated px-3.5 py-1.5 text-[13px] font-medium text-white hover:border-coral/50 active:scale-95 transition"
+                  >
+                    <PlayCircle className="h-4 w-4 text-coral" aria-hidden="true" />
+                    <span>How-To</span>
+                  </button>
+                )}
+              </div>
+
+              {!hasCompletedSets && (
+                <div className="grid grid-cols-2 gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setHowToOpen(true);
+                    }}
+                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-surface-elevated px-3 py-1.5 text-[13px] font-medium text-white hover:border-coral/50 active:scale-95 transition"
+                  >
+                    <PlayCircle className="h-4 w-4 text-coral" aria-hidden="true" />
+                    <span>How-To</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setReplaceOpen(true);
+                    }}
+                    aria-label={`Replace ${exercise.name} with another exercise`}
+                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-surface-elevated px-3 py-1.5 text-[13px] font-medium text-lavender-bright hover:border-white/25 hover:text-white active:scale-95 transition"
+                  >
+                    <ArrowLeftRight className="h-4 w-4 text-sun" aria-hidden="true" />
+                    <span>Replace</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Per-Set Rows (select any set to edit/log; remove uncompleted sets when >1 remain) */}
+            <div className="space-y-1.5 max-h-[196px] overflow-y-auto overscroll-contain pr-0.5">
+              {exercise.sets.map((s) => {
+                const isCurrent = s.setNumber === activeSetNum;
+                const canRemove = !s.completed && exercise.sets.length > 1;
+                const setSummary = isWeighted
+                  ? `${s.actualReps} × ${s.actualWeightLb} lb`
+                  : exercise.trackingType === 'timed'
+                    ? `${s.actualReps} s`
+                    : `${s.actualReps} reps`;
+                return (
+                  <div
+                    key={s.setNumber}
+                    className={`flex items-center gap-1.5 rounded-xl border transition ${
                       isCurrent
-                        ? 'border-coral bg-coral-muted text-white'
+                        ? 'border-coral bg-coral-muted'
                         : s.completed
-                          ? 'border-sun/30 bg-sun-soft text-sun'
-                          : 'border-white/[0.07] bg-surface-subtle text-lavender hover:text-white'
+                          ? 'border-sun/30 bg-sun-soft'
+                          : 'border-white/[0.07] bg-surface-subtle hover:border-white/15'
                     }`}
                   >
-                    {s.completed && <Check className="h-3.5 w-3.5 stroke-[3]" aria-hidden="true" />}
-                    <span>Set {s.setNumber}</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setActiveSetNum(s.setNumber);
+                      }}
+                      className="flex flex-1 min-h-[42px] items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium"
+                    >
+                      <span
+                        className={`inline-flex items-center gap-1.5 ${
+                          isCurrent
+                            ? 'text-white font-semibold'
+                            : s.completed
+                              ? 'text-sun'
+                              : 'text-lavender-bright'
+                        }`}
+                      >
+                        {s.completed && (
+                          <Check className="h-3.5 w-3.5 stroke-[3]" aria-hidden="true" />
+                        )}
+                        <span>Set {s.setNumber}</span>
+                      </span>
+                      <span
+                        className={`tabular-nums ${
+                          isCurrent
+                            ? 'text-white'
+                            : s.completed
+                              ? 'text-sun/90'
+                              : 'text-lavender'
+                        }`}
+                      >
+                        {setSummary}
+                      </span>
+                    </button>
+
+                    {canRemove && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveSet(s.setNumber);
+                        }}
+                        aria-label={`Remove Set ${s.setNumber}`}
+                        title={`Remove Set ${s.setNumber}`}
+                        className="mr-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-lavender hover:bg-white/[0.06] hover:text-coral active:scale-95 transition"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -531,6 +671,15 @@ export function ExerciseLogModal({
       {howToOpen && definition && (
         <ExerciseHowToModal definition={definition} onClose={() => setHowToOpen(false)} />
       )}
+
+      {/* Fitbod-Style Replace Exercise Picker Sheet (coordinated via ref-counted scrollLock) */}
+      <ReplaceExerciseSheet
+        isOpen={replaceOpen}
+        currentExercise={exercise}
+        activeExerciseIds={activeWorkoutExercises.map((e) => e.exerciseId)}
+        onSelect={handleReplaceExercise}
+        onClose={() => setReplaceOpen(false)}
+      />
     </>
   );
 }
