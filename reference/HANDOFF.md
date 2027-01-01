@@ -8,7 +8,7 @@ Last updated: 2026-12-31
 - It remains fully usable offline and signed out (`localStorage` + PWA caching + versioned JSON backup/restore), with optional Google sign-in for UID-scoped cloud sync.
 
 ## Branch & Deployment State
-- **`main`** (active primary branch, `98a5c2e` prior to this docs commit, synced with `origin/main`): Primary deployed branch for GitHub Pages at `https://frankm77.github.io/Workout-Wise/`. `package.json` remains at `1.1.0` (latest release tag `v1.1.0` at `bb66c5c`).
+- **`main`** (active primary branch, synced with `origin/main`): Primary deployed branch for GitHub Pages at `https://frankm77.github.io/Workout-Wise/`. `package.json` is at `1.2.0` (released as `v1.2.0`).
 - **GitHub Actions CI/CD** (`.github/workflows/pages-preview.yml`, workflow name `Deploy GitHub Pages`): Triggers automatically on pushes to `main` (and `workflow_dispatch`), injecting the 6 `VITE_FIREBASE_*` GitHub Actions repository secrets (with `VITE_USE_EMULATORS: "false"`), building with `npx vite build --mode gh-pages`, and deploying `dist/` via `actions/configure-pages@v5`, `actions/upload-pages-artifact@v3`, and `actions/deploy-pages@v4`. Builds also succeed cleanly with empty env vars for `Local Only` fallback.
 - **`preview/gym-test`**: Merged into `main` in `1f772b1` (`Merge preview/gym-test: iOS scroll lock, removeSet, and Replace Exercise`) and is no longer the active CI deployment trigger.
 
@@ -80,5 +80,4 @@ Last updated: 2026-12-31
 - **Local Firebase Configuration**: Gitignored `.env.local` is configured locally for `workout-wise-dev` (never committed); `.env.example` and `firebase.json` are tracked in Git. No `.firebaserc` is tracked.
 
 ## Remaining / Next Milestones
-1. **Release Tag (Optional)**: Cut an optional release tag (e.g., `1.0-preview` or next semver release alongside `package.json` / `CHANGELOG.md`) when ready.
-2. **Custom Equipment Photo Upload & Multi-Device Polish**: Verify and refine end-to-end custom equipment photo upload to Firebase Storage (`photoPath` / `photoUrl` metadata, including offline capture → reconnect flush) and any multi-device conflict UX polish.
+1. **Custom Equipment Photo Upload & Multi-Device Polish**: Verify and refine end-to-end custom equipment photo upload to Firebase Storage (`photoPath` / `photoUrl` metadata, including offline capture → reconnect flush) and any multi-device conflict UX polish.

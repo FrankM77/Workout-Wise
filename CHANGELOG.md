@@ -2,6 +2,26 @@
 
 All notable changes to **Workout Wise** are documented in this file.
 
+## [1.2.0] - 2026-12-31
+
+### Added
+- **Optional Firebase Cloud Sync & Emulators**: Added UID-scoped Firebase Auth (Google Sign-In), Firestore offline persistence + reconciliation, Firebase Storage, owner-only `firestore.rules` / `storage.rules`, local emulator test suite, `.env.example`, and GitHub Actions Pages CI/CD (`.github/workflows/pages-preview.yml`).
+- **Expanded Equipment Catalog & Custom Equipment**: Added a deduplicated 74-item, 9-category standard equipment catalog with independent per-location variable-resistance configs (`weights_lb`, `plates_lb`, `band_levels`), strict `No equipment` bodyweight mode, and custom equipment entry with capability tags and offline photo queuing.
+- **Exercise How-To Experience**: Full-screen in-app `Instructions` / `Target` / `Equipment` view with curated non-autoplay YouTube embeds, external YouTube fallback, offline written instructions, and preserved set inputs / rest timer on close.
+- **168-Hour Recovery Engine & Daily Readiness Check-In**: Added muscle-specific decay (`24–48h`), per-exercise `fatigueFactor`, rolling 7-day (`168h`) hard-set MRV guard, compound systemic fatigue bleed (`RPE >= 8`), multiplicative 1–5 daily readiness check-in, pre-workout `DailyReadinessSheet`, mid-session `Feeling: X/5` override pill, and streamlined `RecoveryView` summary chip.
+- **Remove Set & Fitbod-Style Replace Exercise**: Added `removeSet` (with minimum-1-set guard, set re-indexing, and uncompleted-row trash controls in `ExerciseLogModal`) and shared `ReplaceExerciseSheet` support in both `PlanView` (`PlanLineupCard`, persisted `exerciseSlotOverrides`) and active workouts (`replaceExercise`, completed-set guard, progression & `locationCapLb` seeding).
+- **Versioned Export / Restore JSON Backup**: Added `DataBackupCard` in `PlanView` (`schemaVersion: 1`, strips inline `pendingPhotoDataUrl` blobs, two-step confirmation `BottomSheet`, local-only restore with immediate `168h` recovery recomputation).
+
+### Changed
+- **Hardened Workout Generator & Progression Guards**: Fixed readiness candidate sorting with deterministic tie-breaking, honored `workoutFormat: 'full_body'` routing, fixed multi-equipment `usesGear` detection, protected uncapped gym baselines from hotel/home `locationCapLb` downgrades while preserving genuine PRs, and distinguished `Local Only` vs. `Offline` sync-status copy.
+- **Architecture & Design System Refactor**: Extracted centralized semantic CSS tokens (`src/styles/tokens.css`), reusable `Card` / `Button` / `Pill` UI primitives, sliced Zustand store modules (`src/stores/slices/`), and modular `src/views/plan/` components.
+
+### Fixed
+- **iOS PWA Initial Scroll Lock**: Replaced un-ref-counted modal overflow locking with ref-counted `acquireScrollLock()` (`scrollLock.ts`), added `overscroll-contain` on sheets/modals, and switched `html`/`body`/`#root` and app shell to `min-height: 100dvh` with `overflow-x: clip`.
+
+### Tests
+- Expanded unit/store suite to 56 passing Vitest tests (`src/engine/__tests__/workoutWise.test.ts`) plus 5 passing Firebase Emulator rules/sync tests (`src/services/__tests__/firebaseEmulator.test.ts`).
+
 ## [1.1.0] - 2026-12-21
 
 ### Changed
