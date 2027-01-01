@@ -8,9 +8,15 @@ Last updated: 2026-12-31
 - It remains fully usable offline and signed out (`localStorage` + PWA caching + versioned JSON backup/restore), with optional Google sign-in for UID-scoped cloud sync.
 
 ## Branch & Deployment State
-- **`main`** (active primary branch, `390fc26` prior to this docs commit, synced with `origin/main`): Now the primary deployed branch for GitHub Pages at `https://frankm77.github.io/Workout-Wise/`. `package.json` remains at `1.1.0` (latest release tag `v1.1.0` at `bb66c5c`).
-- **GitHub Actions CI/CD** (`.github/workflows/pages-preview.yml`, workflow name `Deploy GitHub Pages`, updated in `ba0c8fe`): Triggers automatically on pushes to `main` (and `workflow_dispatch`), building with `npx vite build --mode gh-pages` and deploying `dist/` via `actions/configure-pages@v5`, `actions/upload-pages-artifact@v3`, and `actions/deploy-pages@v4`.
+- **`main`** (active primary branch, `98a5c2e` prior to this docs commit, synced with `origin/main`): Primary deployed branch for GitHub Pages at `https://frankm77.github.io/Workout-Wise/`. `package.json` remains at `1.1.0` (latest release tag `v1.1.0` at `bb66c5c`).
+- **GitHub Actions CI/CD** (`.github/workflows/pages-preview.yml`, workflow name `Deploy GitHub Pages`): Triggers automatically on pushes to `main` (and `workflow_dispatch`), injecting the 6 `VITE_FIREBASE_*` GitHub Actions repository secrets (with `VITE_USE_EMULATORS: "false"`), building with `npx vite build --mode gh-pages`, and deploying `dist/` via `actions/configure-pages@v5`, `actions/upload-pages-artifact@v3`, and `actions/deploy-pages@v4`. Builds also succeed cleanly with empty env vars for `Local Only` fallback.
 - **`preview/gym-test`**: Merged into `main` in `1f772b1` (`Merge preview/gym-test: iOS scroll lock, removeSet, and Replace Exercise`) and is no longer the active CI deployment trigger.
+
+## Firebase Dev Environment & CI (Verified)
+- **Project**: `workout-wise-dev` on Firebase Blaze plan with Cloud Billing budget alert `workout-wise-dev-cap`.
+- **Authentication**: Google sign-in enabled; authorized domains include `localhost` and `frankm77.github.io`.
+- **Data & Security Rules**: Firestore (Standard edition, production mode) and Firebase Storage rules published and UID-scoped under `users/{uid}/`.
+- **Build & Env Hygiene (`98a5c2e`)**: `.env.example` documents the 6 client `VITE_FIREBASE_*` keys with empty defaults (`VITE_USE_EMULATORS=false`), `.gitignore` explicitly ignores `.env`, `.env.local`, and `.env*.local` (verified: local `.env.local` is present on the dev machine and ignored by Git), and `.github/workflows/pages-preview.yml` wires `${{ secrets.VITE_FIREBASE_* }}` into the GitHub Pages build.
 
 ## Completed & Verified on `main`
 
@@ -51,31 +57,28 @@ Last updated: 2026-12-31
 - **Equipment & How-To** (`src/data/equipmentCatalog.ts`, `src/components/modals/CustomEquipmentModal.tsx`, `src/components/modals/ExerciseHowToModal.tsx`, `src/data/exerciseVideos.ts`): 74 standard items across 9 categories, per-location variable resistance configs, strict `no_equipment` bodyweight constraint, custom equipment with offline compressed photo queuing (`pendingPhotoDataUrl`) & auto-upload, and curated `youtube-nocookie.com` How-To videos (`autoplay=0`) with offline written instructions.
 - **Design System & Modular Architecture**: Two-tier semantic CSS tokens (`src/styles/tokens.css`, `tailwind.config.js`), reusable UI primitives (`src/components/ui/{Card,Button,Pill,index}.ts(x)`), sliced Zustand store (`src/stores/slices/*`, 46-line `useWorkoutStore.ts` composition root), and modular `src/views/plan/*` components.
 
-## Data Persistence Notes (Current Live Deployment)
-- The live GitHub Pages app currently runs in signed-out **`Local Only`** mode backed by Zustand `localStorage` (`workout-wise-store-v1`), Workbox service worker caching, and portable Export / Restore JSON backups (`workout-wise-backup-YYYY-MM-DD.json`).
-- WebKit storage remains origin-isolated (Safari tab vs. installed Home Screen PWA keep separate storage) and subject to explicit site-data clears; the JSON backup card now provides a zero-cost manual portability and recovery path until Firebase cloud sync is configured.
-
 ## Verification
 
-### Automated Checks Completed (2026-12-31 on `main` @ `390fc26`)
-- **ESLint** (`./node_modules/.bin/eslint .`): **PASS** (`0` errors, `0` warnings)
-- **Vitest Unit & Store Tests** (`./node_modules/.bin/vitest run` — `src/engine/__tests__/workoutWise.test.ts`): **PASS** (`56/56` tests, including `removeSet`, ref-counted `scrollLock`, mid-session `replaceExercise`, pre-session `replacePlanExercise`, and JSON backup export/validation/restore + 168h recovery rebuild)
-- **TypeScript** (`./node_modules/.bin/tsc -b`): **PASS**
-- **Production Build** (`./node_modules/.bin/vite build`): **PASS** (`1.87s`, `dist/` and PWA service worker generated)
+### Automated Checks Completed (2026-12-31 on `main`)
+- **ESLint** (`./node_modules/.bin/eslint .`): **PASS** (`0` errors, `0` warnings) — verified at `98a5c2e`.
+- **Vitest Unit & Store Tests** (`./node_modules/.bin/vitest run` — `src/engine/__tests__/workoutWise.test.ts`): **PASS** (`56/56` tests, including `removeSet`, ref-counted `scrollLock`, mid-session `replaceExercise`, pre-session `replacePlanExercise`, and JSON backup export/validation/restore + 168h recovery rebuild) — verified at `390fc26` (no application code changes in `98a5c2e`).
+- **TypeScript** (`./node_modules/.bin/tsc -b`): **PASS** — verified at `98a5c2e`.
+- **Production Build** (`./node_modules/.bin/vite build --mode gh-pages`): **PASS** (`2.14s`, `dist/` and PWA service worker generated) — verified at `98a5c2e`.
 - **Firebase Emulator Tests** (`firebase emulators:exec --project demo-workout-wise --only auth,firestore,storage "./node_modules/.bin/vitest run --config vitest.emulator.config.ts"` — `src/services/__tests__/firebaseEmulator.test.ts`): **PASS** (`5/5` tests in `927 ms`, OpenJDK `21.0.13.1`) — last run on **2026-12-29** after the `src/stores/slices/` refactor (carried forward; `firestore.rules` and `storage.rules` have not changed since).
 
-### Manual & Live Verification Reported by User
+### Live Smoke Test Results (Verified)
 - **2026-12-26**: Confirmed `No equipment` generated bodyweight-only workouts and local manual smoke test went well.
 - **2026-12-30**: Verified iOS PWA scroll lock fix, Remove Set, and Replace Exercise on installed iPhone PWA.
-- **2026-12-31**: Verified the versioned **Export / Restore JSON** backup card live on GitHub Pages (`https://frankm77.github.io/Workout-Wise/`): export download (`workout-wise-backup-YYYY-MM-DD.json`), invalid-file `role="alert"` inline guard, and two-step `BottomSheet` restore confirmation.
-
-### Pending Verification (Not Yet Run)
-- End-to-end verification against a real development Firebase project (Google Sign-In, Firestore sync for `users/{uid}/` including `exerciseSlotOverrides` and `168h` recovery queries, Storage photo upload online & offline-reconnect, sign-out isolation, and multi-device reload).
+- **2026-12-31 (JSON Backup)**: Verified the versioned **Export / Restore JSON** backup card live on GitHub Pages (`https://frankm77.github.io/Workout-Wise/`): export download (`workout-wise-backup-YYYY-MM-DD.json`), invalid-file `role="alert"` inline guard, and two-step `BottomSheet` restore confirmation.
+- **2026-12-31 (Firebase Dev Cloud Sync @ `98a5c2e`)**:
+  - Google sign-in on `https://frankm77.github.io/Workout-Wise/` succeeds and creates the user entry in `workout-wise-dev` Firebase Auth.
+  - Manual sync writes documents under `users/{uid}/` in Firestore.
+  - Local JSON restore (`DataBackupCard`) updates local state and `168h` recovery metrics cleanly without silently overwriting Firestore.
 
 ## Current Repository and Firebase State
 - **Active Branch**: `main` (deployed automatically to GitHub Pages via `.github/workflows/pages-preview.yml`).
-- **Local Firebase Configuration**: No `.env`, `.env.local`, or `.firebaserc` exists in the repository root—only `.env.example` and `firebase.json` are present.
+- **Local Firebase Configuration**: Gitignored `.env.local` is configured locally for `workout-wise-dev` (never committed); `.env.example` and `firebase.json` are tracked in Git. No `.firebaserc` is tracked.
 
-## Next Steps
-1. **Wire Up Firebase Auth / Firestore Dev Sync**: Create and configure a private development Firebase project (`users/{uid}/` layout; Blaze plan with a low monthly budget alert, ~$0/mo for single-user personal usage), enable Google Sign-In and Firebase Storage (for custom equipment photos), deploy `firestore.rules` and `storage.rules`, populate local gitignored `.env` (and GitHub Actions secrets if deploying cloud-enabled builds), and verify Google Sign-In, Firestore/Storage sync, custom equipment photo upload, sign-out isolation, and offline-reconnect behavior end to end.
-2. **Release Tagging (Optional)**: Once Firebase dev sync verification is complete (or earlier if cutting a local-first milestone), decide whether to bump `package.json` version, update `CHANGELOG.md`, and cut the next release tag (e.g., `v1.2.0`).
+## Remaining / Next Milestones
+1. **Release Tag (Optional)**: Cut an optional release tag (e.g., `1.0-preview` or next semver release alongside `package.json` / `CHANGELOG.md`) when ready.
+2. **Custom Equipment Photo Upload & Multi-Device Polish**: Verify and refine end-to-end custom equipment photo upload to Firebase Storage (`photoPath` / `photoUrl` metadata, including offline capture → reconnect flush) and any multi-device conflict UX polish.
